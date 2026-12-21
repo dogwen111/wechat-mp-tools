@@ -25,7 +25,6 @@ def macos_target_arch(value=None):
 # 收集静态前端文件夹到包中
 datas = [
     (os.path.join(project_root, 'frontend'), 'frontend'),
-    (os.path.join(project_root, 'injection_scripts'), 'injection_scripts'),
 ]
 
 mac_assets_dir = os.path.join(project_root, 'mac', 'assets')
@@ -46,20 +45,8 @@ if sys.platform == 'win32' and os.path.isfile(webview2_bootstrapper_exe):
 # ── binaries 列表（Windows 平台会追加 .NET DLL）──
 binaries = []
 
-# ── mitmproxy：用于视频号/公众号的 TLS 拦截代理，需完整收集其
-#    隐藏子模块、数据文件与原生扩展(mitmproxy_rs 等),否则冻结后启动代理失败 ──
-try:
-    from PyInstaller.utils.hooks import collect_all
-    for _pkg in ('mitmproxy', 'mitmproxy_rs', 'publicsuffix2', 'curl_cffi'):
-        _d, _b, _h = collect_all(_pkg)
-        datas += _d
-        binaries += _b
-except Exception as _e:
-    print(f"[spec] mitmproxy collect_all failed: {_e}")
-
 # ── 依赖配置 ──────────────────────────────────────────────
 hiddenimports = [
-    'curl_cffi',
     'flask',
     'flask_cors',
     'requests',
@@ -83,50 +70,23 @@ hiddenimports = [
     'backend.weread_browser',
     'backend.weread_signer',
     'backend.articles',
+    'backend.article_service',
     'backend.rss_feed',
     'backend.avatar_cache',
     'backend.content_filter',
     'backend.image_filter',
     'backend.proxy',
-    'backend.douyin',
-    'backend.douyin_locations',
-    'backend.douyin_queue',
-    'backend.douyin_rules',
-    'backend.desktop_clipboard',
-    'backend.media_output',
-    'backend.douyin_login',
-    'backend.douyin_auth',
-    'backend.douyin_sign',
     'backend.downloader',
-    'backend.sign',
     'backend.runtime',
-    'backend.channels',
-    'backend.channels_queue',
     'backend.rss_scheduler',
-    'backend.transcode',
-    'backend.kuaishou',
-    'backend.kuaishou_auth',
-    'backend.xiaohongshu',
-    'backend.xiaohongshu_login',
-    'backend.bilibili',
-    'backend.bilibili_login',
-    'backend.bilibili_sign',
     'backend.updater',
     'backend.cred_redact',
     'backend.refresh_queue',
-    'backend.proxy_worker',
     'scripts',
     'scripts.auto_refresh_pc_wechat',
-    'yaml',
     'PIL',
     'PIL.Image',
     'PIL.ImageStat',
-    'httpx',
-    'sniffio',
-    'httpcore',
-    'h11',
-    'mitmproxy',
-    'mitmproxy.tools.dump',
     
     # pywebview 核心支持
     'webview',
@@ -234,7 +194,6 @@ a = Analysis(
         'pandas',
         'matplotlib',
         'skimage',
-        'backend.subtitle_remover',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

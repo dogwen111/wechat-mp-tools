@@ -23,8 +23,7 @@ scratch_*.html
 *.log
 deploy/_reference-we-mp-rss
 
-# 字幕擦除的 AI 模型，1.2GB，容器里用不到（runtime.py 里只是 exists() 探测，缺失不影响）
-backend/subtitle_remover
+venv
 
 # 缓存
 __pycache__

@@ -30,10 +30,8 @@ if not logger.handlers:
     logger.addHandler(_sh)
 logger.propagate = False
 
-from backend.config import DATA_DIR, load_json, save_json, DOWNLOAD_HISTORY_FILE
 from backend.account_pool import account_pool, AccountPool
 from backend.articles import _fetch_articles_page
-from backend.mitm_proxy import ProxyManager
 
 
 class WinBatchRunner:
@@ -59,53 +57,13 @@ class WinBatchRunner:
         self.total_articles_synced = 0
 
     def _save_articles_to_history(self, articles: list[dict], account_name: str, fakeid: str) -> int:
-        """保存/追加抓取到的文章到本地历史数据库"""
-        if not articles:
-            return 0
-        history = load_json(DOWNLOAD_HISTORY_FILE, [])
-        existing_titles = {item.get("title") for item in history if item.get("title")}
-        new_added = 0
-        now_ts = int(time.time())
-
-        for art in articles:
-            title = art.get("title", "")
-            if not title or title in existing_titles:
-                continue
-
-            entry = {
-                "title": title,
-                "url": art.get("link") or art.get("url", ""),
-                "publish_time": art.get("create_time") or art.get("publish_time") or now_ts,
-                "account_name": account_name,
-                "fakeid": fakeid,
-                "digest": art.get("digest", ""),
-                "cover": art.get("cover", ""),
-                "synced_at": now_ts,
-            }
-            history.insert(0, entry)
-            existing_titles.add(title)
-            new_added += 1
-
-        if new_added > 0:
-            save_json(DOWNLOAD_HISTORY_FILE, history)
-            logger.info("💾 [数据入库] 公众号【%s】新增 %d 篇文章至本地历史库 (总拉取: %d)",
-                        account_name, new_added, len(articles))
-        else:
-            logger.info("ℹ️ [数据入库] 公众号【%s】本次拉取的 %d 篇文章均已在库中", account_name, len(articles))
-        return new_added
+        from backend.article_service import save_list_metadata
+        return save_list_metadata(articles, account_name, fakeid)
 
     def _ensure_portal_window(self):
         """确保聚合页窗口在屏幕上已打开并置顶"""
         from windows import win_window as ww
         from windows import win_input as wi
-
-        # 1. 确保 MITM 代理服务已启动
-        try:
-            mgr = ProxyManager.get_instance()
-            if not mgr.running:
-                mgr.start()
-        except Exception:
-            pass
 
         # 2. 查找已打开的聚合页窗口
         portal = ww.find_portal_window_windows()

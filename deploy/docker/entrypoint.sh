@@ -1,7 +1,4 @@
 #!/bin/sh
-# 容器入口：按 APP_ENTRY 决定启动哪个入口
-#   公众号版（默认）：app_mp.py
-#   全功能版：app.py
 set -e
 
 PORT="${PORT:-5200}"
@@ -22,7 +19,7 @@ if [ -n "$CHROME_BIN" ]; then
     export CHROME_PATH="$CHROME_BIN"
     echo "[entrypoint] Chrome: $CHROME_PATH"
 else
-    echo "[entrypoint] 精简模式：未内置 Chromium / ffmpeg"
+    echo "[entrypoint] 精简模式：未内置 Chromium"
     echo "[entrypoint]   PDF 导出不可用，风控兜底走不通；文章 HTML/Markdown 与 RSS 正常"
     echo "[entrypoint]   需要 PDF 请用 --build-arg INSTALL_BROWSERS=1 重建"
 fi

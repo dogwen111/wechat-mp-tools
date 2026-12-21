@@ -56,10 +56,8 @@ from mac.mac_input import move_and_click, human_sleep, scroll, press, type_text_
 from mac.mac_ocr import ocr
 from mac.steps.step4_cleanup import close_native_account_windows, cleanup_mac_wechat_windows, is_portal_window
 
-from backend.config import DATA_DIR, load_json, save_json, DOWNLOAD_HISTORY_FILE
 from backend.account_pool import account_pool, AccountPool
 from backend.articles import _fetch_articles_page
-from backend.mitm_proxy import ProxyManager
 
 logger = logging.getLogger("wechat_auto_mac.batch")
 logger.setLevel(logging.INFO)
@@ -93,53 +91,11 @@ class WeChatBatchRunner:
         self.total_articles_synced = 0
 
     def _save_articles_to_history(self, articles: list[dict], account_name: str, fakeid: str) -> int:
-        """保存/追加抓取到的文章到本地历史数据库"""
-        if not articles:
-            return 0
-        history = load_json(DOWNLOAD_HISTORY_FILE, [])
-        existing_titles = {item.get("title") for item in history if item.get("title")}
-        new_added = 0
-        for art in articles:
-            t = art.get("title", "")
-            if t and t not in existing_titles:
-                history.append({
-                    "title": t,
-                    "link": art.get("link", ""),
-                    "cover": art.get("cover", ""),
-                    "digest": art.get("digest", ""),
-                    "author": art.get("author") or account_name,
-                    "account_name": account_name,
-                    "fakeid": fakeid,
-                    "publish_time": art.get("update_time", int(time.time())),
-                    "download_time": int(time.time()),
-                    "status": "synced",
-                })
-                existing_titles.add(t)
-                new_added += 1
-
-        if new_added > 0:
-            save_json(DOWNLOAD_HISTORY_FILE, history)
-            logger.info("💾 [数据入库] 公众号【%s】新增 %d 篇文章至本地历史库 (总拉取: %d)", account_name, new_added, len(articles))
-        return new_added
+        from backend.article_service import save_list_metadata
+        return save_list_metadata(articles, account_name, fakeid)
 
     def _ensure_portal_window(self) -> MacWindow:
         """确保屏幕上存在批量授权聚合页窗口，如果不存在则通过微信文件传输助手自动唤起。"""
-        # 确保代理助手处于运行状态
-        import socket
-        proxy_already_open = False
-        try:
-            with socket.create_connection(('127.0.0.1', 5202), timeout=0.5):
-                proxy_already_open = True
-        except Exception:
-            pass
-
-        if not proxy_already_open:
-            try:
-                mgr = ProxyManager.get_instance()
-                mgr.start()
-            except Exception:
-                pass
-
         activate_wechat()
         human_sleep(0.3, 0.5)
 

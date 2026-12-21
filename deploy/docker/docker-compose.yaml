@@ -6,11 +6,6 @@
 #   docker compose up -d --build
 #   浏览器打开 http://<服务器IP>:5200
 #
-# 要全功能版（含抖音/快手/小红书/B站/转码），改 .env：
-#   DOCKERFILE=deploy/docker/Dockerfile.full
-#   IMAGE=wechat-mp-tools-full:latest
-#   MEMORY_LIMIT=2g
-# 然后重新 up -d --build。
 
 name: wechat-mp-rss
 
@@ -18,10 +13,9 @@ services:
   app:
     build:
       context: ../..
-      # 默认公众号版；改成 Dockerfile.full 即全功能版
       dockerfile: ${DOCKERFILE:-deploy/docker/Dockerfile}
       args:
-        # 0 = 默认精简镜像（无 Chromium / 无 ffmpeg，公众号抓取与 RSS 不受影响）
+        # 0 = 默认精简镜像（无 Chromium，公众号抓取与 RSS 不受影响）
         # 1 = 带 Chromium，PDF 导出与风控兜底可用，体积大 1.5GB
         INSTALL_BROWSERS: "${INSTALL_BROWSERS:-0}"
     image: ${IMAGE:-wechat-mp-tools-mp:latest}
