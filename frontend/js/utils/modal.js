@@ -38,7 +38,7 @@ const Modal = {
 
         // Clean up theme classes
         this.dialog.classList.remove('theme-white');
-        if (theme === 'white' || document.body.classList.contains('dy-theme')) {
+        if (theme === 'white') {
             this.dialog.classList.add('theme-white');
         }
 
@@ -80,7 +80,7 @@ const Modal = {
 
     confirm(title, message, onConfirm, options = {}) {
         this._onConfirm = onConfirm;
-        const isWhite = options.theme === 'white' || document.body.classList.contains('dy-theme');
+        const isWhite = options.theme === 'white';
         this.open({
             title,
             content: `<p style="color: ${isWhite ? '#475569' : 'var(--text-secondary)'}">${message}</p>`,
@@ -94,7 +94,7 @@ const Modal = {
 
     prompt(title, message, defaultValue = '', onConfirm, options = {}) {
         this._onConfirm = onConfirm;
-        const isWhite = options.theme === 'white' || document.body.classList.contains('dy-theme');
+        const isWhite = options.theme === 'white';
         const inputId = 'modal-prompt-input-' + Date.now();
         this.open({
             title,

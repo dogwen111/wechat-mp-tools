@@ -392,16 +392,6 @@ def run_batch_portal_flow_macos(timeout_seconds: float = 45.0) -> bool:
         from mac.mac_ocr import ocr
         from mac.scale import CoordSpace
         from mac.mac_input import move_and_click, type_text_via_clipboard, human_sleep, press
-        # 确保凭证同步代理助手已在运行，否则无法拦截与流转凭据
-        try:
-            from backend.mitm_proxy import ProxyManager
-            mgr = ProxyManager.get_instance()
-            if not mgr.running:
-                logger.info("⚡️ 自动启动凭证同步代理助手...")
-                mgr.start()
-        except Exception as ex_proxy:
-            logger.warning("启动凭证同步代理助手异常: %s", ex_proxy)
-
         # ──【层级 1】：严格判断当前屏幕上是否已有打开的聚合页 Web 窗口（排除视频号、公众号名片等）──
         portal_win = find_portal_window(verify_content=True)
 
@@ -769,16 +759,6 @@ def run_batch_portal_flow_windows(timeout_seconds: float = 45.0) -> bool:
         return False
 
     sync_start_time = time.time()
-
-    # 确保凭证同步代理助手已在运行
-    try:
-        from backend.mitm_proxy import ProxyManager
-        mgr = ProxyManager.get_instance()
-        if not mgr.running:
-            logger.info("⚡️ 自动启动凭证同步代理助手...")
-            mgr.start()
-    except Exception as ex_proxy:
-        logger.warning("启动凭证同步代理助手异常: %s", ex_proxy)
 
     try:
         runner = WinBatchRunner()

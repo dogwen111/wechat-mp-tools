@@ -253,7 +253,6 @@ const DownloadPage = {
             return;
         }
 
-        if (!LinkWorkspace.begin('download')) return;
         const btn = document.getElementById('btn-url-download');
         btn.disabled = true;
         btn.textContent = '启动中...';
@@ -270,13 +269,17 @@ const DownloadPage = {
             this.downloadTaskId = data.task_id;
             Toast.success(data.message);
 
-            LinkWorkspace.track('download', this.downloadTaskId);
+            document.getElementById('url-download-progress').style.display = 'block';
+            const badge = document.getElementById('url-download-badge');
+            badge.className = 'badge badge-info';
+            badge.textContent = '下载中';
+            this.updateProgress({ total: urls.length });
+            this.startProgressPolling();
         } catch (err) {
             // error shown by API
         } finally {
-            btn.disabled = false;
-            btn.innerHTML = '📥 开始下载';
-            LinkWorkspace.end('download');
+            btn.disabled = !!this._pollTimer;
+            btn.textContent = this._pollTimer ? '下载中...' : '📥 开始下载';
         }
     },
 
@@ -298,9 +301,14 @@ const DownloadPage = {
     startProgressPolling() {
         if (this._pollTimer) clearInterval(this._pollTimer);
 
+        const taskId = this.downloadTaskId;
+        let pending = false;
         this._pollTimer = setInterval(async () => {
+            if (pending) return;
+            pending = true;
             try {
-                const task = await API.articles.downloadStatus(this.downloadTaskId);
+                const task = await API.articles.downloadStatus(taskId);
+                if (this.downloadTaskId !== taskId || !this._pollTimer) return;
                 this.updateProgress(task);
 
                 if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled') {
@@ -308,8 +316,18 @@ const DownloadPage = {
                     this._pollTimer = null;
                 }
             } catch (err) {
-                clearInterval(this._pollTimer);
-                this._pollTimer = null;
+                this.destroy();
+                Toast.error('无法获取下载进度，请查看下载历史');
+            } finally {
+                pending = false;
+                if (!this._pollTimer) {
+                    this.downloadTaskId = null;
+                    const btn = document.getElementById('btn-url-download');
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.textContent = '📥 开始下载';
+                    }
+                }
             }
         }, 1000);
     },

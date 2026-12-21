@@ -1841,16 +1841,6 @@ body {
     color: var(--text-muted);
 }
 
-/* User Profile Tab Switcher */
-.dy-user-tabs {
-    display: flex;
-    gap: 8px;
-    background: var(--bg-glass);
-    padding: 6px;
-    border-radius: 12px;
-    border: 1px solid var(--border-color);
-}
-
 .tab-item {
     font-size: 0.95rem;
     font-weight: 600;

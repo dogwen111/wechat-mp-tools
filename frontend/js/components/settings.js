@@ -122,41 +122,8 @@ const SettingsPage = {
                     </div>
                 </div>
 
-                <!-- 视频号解析配置（公众号版由 mp-mode.js 隐藏） -->
-                <div class="card" data-mp-hide>
-                    <div class="card-header">
-                        <h3 class="card-title">🟢 视频号服务配置</h3>
-                    </div>
-                    <div class="card-body" style="padding: 0 var(--spacing-md) var(--spacing-md);">
-                        <div class="form-group" style="margin-top: var(--spacing-md);">
-                            <label class="form-label" for="setting-channels-worker">自定义 Worker 域名 (私有云端)</label>
-                            <input type="text" class="form-input" id="setting-channels-worker" placeholder="https://your-worker.your-name.workers.dev" />
-                            <div class="form-hint">配置您专属的 Cloudflare Worker 网页中转解析服务，避免共享公共解析站。</div>
-                        </div>
-                        <div class="form-group" style="margin-top: var(--spacing-md);">
-                            <label class="form-label" for="setting-channels-template">视频号文件名模板 (留空使用默认命名)</label>
-                            <input type="text" class="form-input" id="setting-channels-template" placeholder="例如：{date}_{author}_{title}_{resolution}" />
-                            <div class="form-hint">可用占位符：<code>{date}</code> <code>{datetime}</code> <code>{author}</code> <code>{title}</code> <code>{video_id}</code> <code>{resolution}</code> <code>{duration}</code></div>
-                        </div>
-                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:var(--spacing-sm);">
-                            <div class="form-group">
-                                <label class="form-label" for="setting-channels-concurrency">队列并发下载数 (1-4)</label>
-                                <input type="number" class="form-input" id="setting-channels-concurrency" min="1" max="4" />
-                            </div>
-                            <div class="form-group">
-                                <label class="form-label" for="setting-channels-retries">断点续传自动重试次数 (0-6)</label>
-                                <input type="number" class="form-input" id="setting-channels-retries" min="0" max="6" />
-                            </div>
-                        </div>
-                        <label class="form-checkbox-label" style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-                            <input type="checkbox" id="setting-channels-browse-capture" style="width:18px;height:18px;accent-color:var(--primary);" />
-                            <span>开启无感浏览捕获池（刷视频号自动收录到「采集与队列」）</span>
-                        </label>
-                    </div>
-                </div>
-
-                <!-- 微信读书中转服务配置（公众号版直连官方，由 mp-mode.js 隐藏） -->
-                <div class="card" data-mp-hide>
+                <!-- 微信读书中转服务配置 -->
+                <div class="card">
                     <div class="card-header">
                         <h3 class="card-title">📖 微信读书中转服务配置</h3>
                     </div>
@@ -165,49 +132,6 @@ const SettingsPage = {
                             <label class="form-label" for="setting-weread-url">中转服务地址 (weread_platform_url)</label>
                             <input type="text" class="form-input" id="setting-weread-url" placeholder="https://weread.111965.xyz" />
                             <div class="form-hint">默认为公共中转站。如遇频繁限流或超时，可自建 we-mp-rss 并在填入私有服务地址（如 http://IP:8080）。</div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="card" data-mp-hide>
-                    <div class="card-header"><h3 class="card-title">媒体保存方式</h3></div>
-                    <label class="form-checkbox-label" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="setting-media-text"><span>同时保存文案</span></label>
-                    <label class="form-checkbox-label" style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="setting-media-folders"><span>是否使用文件夹下载</span></label>
-                    <label class="form-checkbox-label" style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="setting-xhs-html"><span>小红书同时生成离线 HTML 阅读页</span></label>
-                    <label class="form-checkbox-label" style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="setting-douyin-bgm"><span>抖音图集同时下载背景音乐 (bgm.mp3)</span></label>
-                    <p class="form-hint">默认只保存媒体，单视频直接放入本平台下载总目录；勾选文件夹选项后按作者归类。图集保留图片包，公众号文章格式不变。</p>
-                </div>
-
-                <!-- B站下载配置（公众号版由 mp-mode.js 隐藏） -->
-                <div class="card" data-mp-hide>
-                    <div class="card-header">
-                        <h3 class="card-title">📺 Bilibili 下载配置</h3>
-                    </div>
-                    <div class="card-body" style="padding: 0 var(--spacing-md) var(--spacing-md);">
-                        <div class="form-group" style="margin-top: var(--spacing-md);">
-                            <label class="form-label" for="setting-bili-quality">默认视频分辨率</label>
-                            <select class="form-input" id="setting-bili-quality">
-                                <option value="vip">1080P 高码率 / 4K (需要登录大会员账号)</option>
-                                <option value="1080p">1080P 普通 (需要登录普通账号)</option>
-                                <option value="720p">720P 高清 (未登录默认)</option>
-                                <option value="360p">360P 标清 (省流/防卡顿)</option>
-                            </select>
-                            <div class="form-hint">未登录状态下，即便选择 1080P/4K，B站 接口也会降级返回 720P。</div>
-                        </div>
-
-                        <div class="form-group" style="display: flex; flex-wrap: wrap; gap: 24px; margin-top: var(--spacing-md);">
-                            <label class="form-checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="setting-bili-danmaku" style="width: 18px; height: 18px; accent-color: var(--primary);" />
-                                <span>下载弹幕并转为 ASS 轴</span>
-                            </label>
-                            <label class="form-checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="setting-bili-subtitle" style="width: 18px; height: 18px; accent-color: var(--primary);" />
-                                <span>下载内置字幕并转为 SRT</span>
-                            </label>
-                            <label class="form-checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
-                                <input type="checkbox" id="setting-bili-poster" style="width: 18px; height: 18px; accent-color: var(--primary);" />
-                                <span>同时下载视频封面图 (-poster.jpg)</span>
-                            </label>
                         </div>
                     </div>
                 </div>
@@ -384,7 +308,6 @@ const SettingsPage = {
         const pageSizeInput = document.getElementById('setting-page-size');
         const maxArticlesInput = document.getElementById('setting-max-articles');
         const maxRetriesInput = document.getElementById('setting-max-retries');
-        const chWorkerInput = document.getElementById('setting-channels-worker');
         const wereadUrlInput = document.getElementById('setting-weread-url');
         const deviceIdInput = document.getElementById('setting-device-id');
         const rssStartHour = document.getElementById('setting-rss-start-hour');
@@ -397,19 +320,6 @@ const SettingsPage = {
         const rssBaseUrl = document.getElementById('setting-rss-base-url');
         const rssToken = document.getElementById('setting-rss-token');
         
-        const biliQuality = document.getElementById('setting-bili-quality');
-        const biliDanmaku = document.getElementById('setting-bili-danmaku');
-        const biliSubtitle = document.getElementById('setting-bili-subtitle');
-        const biliPoster = document.getElementById('setting-bili-poster');
-
-        const mediaText = document.getElementById('setting-media-text');
-        if (mediaText) mediaText.checked = data.save_media_text === true;
-        const mediaFolders = document.getElementById('setting-media-folders');
-        if(mediaFolders)mediaFolders.checked = data.media_use_folders === true;
-        const xhsHtml = document.getElementById('setting-xhs-html');
-        if (xhsHtml) xhsHtml.checked = data.save_xhs_html === true;
-        const douyinBgm = document.getElementById('setting-douyin-bgm');
-        if (douyinBgm) douyinBgm.checked = data.save_douyin_bgm !== false;
         if (dirInput) dirInput.value = data.download_dir || '';
         if (concurrentInput) concurrentInput.value = data.concurrent_downloads || 1;
         if (saveHtmlCheck) saveHtmlCheck.checked = data.save_html !== false;
@@ -425,15 +335,6 @@ const SettingsPage = {
         if (pageSizeInput) pageSizeInput.value = data.page_size || 10;
         if (maxArticlesInput) maxArticlesInput.value = data.max_articles || 50;
         if (maxRetriesInput) maxRetriesInput.value = data.max_retries || 3;
-        if (chWorkerInput) chWorkerInput.value = data.custom_channels_worker || '';
-        const chTmplInput = document.getElementById('setting-channels-template');
-        if (chTmplInput) chTmplInput.value = data.channels_filename_template || '';
-        const chConcInput = document.getElementById('setting-channels-concurrency');
-        if (chConcInput) chConcInput.value = data.channels_download_concurrency || 2;
-        const chRetryInput = document.getElementById('setting-channels-retries');
-        if (chRetryInput) chRetryInput.value = data.channels_download_retries !== undefined ? data.channels_download_retries : 3;
-        const chBrowseCheck = document.getElementById('setting-channels-browse-capture');
-        if (chBrowseCheck) chBrowseCheck.checked = data.channels_browse_capture !== false;
         if (wereadUrlInput) wereadUrlInput.value = data.weread_platform_url || 'https://weread.111965.xyz';
         if (deviceIdInput) deviceIdInput.value = data.device_id || '公众号_caiji100';
         if (rssStartHour) rssStartHour.value = data.rss_start_hour !== undefined ? data.rss_start_hour : 0;
@@ -453,10 +354,6 @@ const SettingsPage = {
         if (rssBaseUrl) rssBaseUrl.value = data.rss_base_url || '';
         if (rssToken) rssToken.value = data.rss_token || '';
         
-        if (biliQuality) biliQuality.value = data.bili_video_quality || '1080p';
-        if (biliDanmaku) biliDanmaku.checked = data.media_bili_danmaku === true;
-        if (biliSubtitle) biliSubtitle.checked = data.media_bili_subtitle === true;
-        if (biliPoster) biliPoster.checked = data.media_bili_poster === true;
         this.renderRssScheduleRows();
         this.toggleRssSchedules(true);
         this.toggleRssUpload(true);
@@ -627,7 +524,6 @@ const SettingsPage = {
         const pageSizeInput = document.getElementById('setting-page-size');
         const maxArticlesInput = document.getElementById('setting-max-articles');
         const maxRetriesInput = document.getElementById('setting-max-retries');
-        const chWorkerInput = document.getElementById('setting-channels-worker');
         const wereadUrlInput = document.getElementById('setting-weread-url');
         const deviceIdInput = document.getElementById('setting-device-id');
         const rssStartHour = document.getElementById('setting-rss-start-hour');
@@ -640,9 +536,6 @@ const SettingsPage = {
         const rssBaseUrl = document.getElementById('setting-rss-base-url');
         const rssToken = document.getElementById('setting-rss-token');
         
-        const biliQuality = document.getElementById('setting-bili-quality');
-        const biliDanmaku = document.getElementById('setting-bili-danmaku');
-        const biliSubtitle = document.getElementById('setting-bili-subtitle');
 
         const request_delay = parseFloat(delayInput.value);
         if (isNaN(request_delay) || request_delay < 0.1) {
@@ -693,11 +586,6 @@ const SettingsPage = {
             page_size: parseInt(pageSizeInput.value) || 10,
             max_articles: parseInt(maxArticlesInput.value) || 50,
             max_retries: parseInt(maxRetriesInput.value) || 3,
-            custom_channels_worker: chWorkerInput ? chWorkerInput.value.trim() : '',
-            channels_filename_template: document.getElementById('setting-channels-template')?.value.trim() || '',
-            channels_download_concurrency: Math.max(1, Math.min(4, parseInt(document.getElementById('setting-channels-concurrency')?.value, 10) || 2)),
-            channels_download_retries: Math.max(0, Math.min(6, parseInt(document.getElementById('setting-channels-retries')?.value, 10) || 0)),
-            channels_browse_capture: document.getElementById('setting-channels-browse-capture')?.checked !== false,
             weread_platform_url: (wereadUrlInput ? wereadUrlInput.value.trim() : '') || 'https://weread.111965.xyz',
             device_id: deviceIdInput ? (deviceIdInput.value.trim() || '公众号_caiji100') : '公众号_caiji100',
             rss_start_hour: rssStartHour ? parseInt(rssStartHour.value) : 0,
@@ -710,21 +598,10 @@ const SettingsPage = {
             rss_upload_url: rssUploadUrl ? rssUploadUrl.value.trim() : '',
             rss_base_url: rssBaseUrl ? rssBaseUrl.value.trim() : '',
             rss_token: rssToken ? rssToken.value.trim() : '',
-            bili_video_quality: biliQuality ? biliQuality.value : '1080p',
-            save_media_text: document.getElementById('setting-media-text')?.checked === true,
-            media_use_folders: document.getElementById('setting-media-folders')?.checked === true,
-            save_xhs_html: document.getElementById('setting-xhs-html')?.checked === true,
-            save_douyin_bgm: document.getElementById('setting-douyin-bgm')?.checked !== false,
-            media_bili_danmaku: biliDanmaku ? biliDanmaku.checked : false,
-            media_bili_subtitle: biliSubtitle ? biliSubtitle.checked : false,
-            media_bili_poster: document.getElementById('setting-bili-poster')?.checked === true,
-            bili_download_danmaku: biliDanmaku ? biliDanmaku.checked : false,
-            bili_download_subtitle: biliSubtitle ? biliSubtitle.checked : false,
         };
 
         try {
             await API.settings.save(settings);
-            if(typeof LinkWorkspace!=='undefined')LinkWorkspace.preferencesChanged(settings);
             Toast.success('设置已保存');
             this.settings = settings;
         } catch (err) {
@@ -762,24 +639,9 @@ const SettingsPage = {
                 rss_upload_url: '',
                 rss_base_url: '',
                 rss_token: '',
-                bili_video_quality: '1080p',
-                save_media_text: false,
-                media_use_folders: false,
-                save_xhs_html: false,
-                save_douyin_bgm: true,
-                media_bili_danmaku: false,
-                media_bili_subtitle: false,
-                media_bili_poster: false,
-                bili_download_danmaku: false,
-                bili_download_subtitle: false,
-                channels_filename_template: '',
-                channels_download_concurrency: 2,
-                channels_download_retries: 3,
-                channels_browse_capture: true,
             };
             try {
                 await API.settings.save(defaults);
-                if(typeof LinkWorkspace!=='undefined')LinkWorkspace.preferencesChanged(defaults);
                 Toast.success('设置已重置为默认值');
                 await this.loadSettings();
             } catch (err) {

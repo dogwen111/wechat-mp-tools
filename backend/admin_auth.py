@@ -786,12 +786,7 @@ _VIEWER_EXACT_GET_PATHS = frozenset({
     "/api/account-pool",
     "/api/account-pool/summary",
     "/api/auth/status",
-    "/api/douyin-auth/status",
-    "/api/xhs-auth/status",
-    "/api/bilibili-auth/status",
-    "/api/kuaishou-auth/status",
     "/api/capabilities",
-    "/api/transcode/check-ffmpeg",
     "/api/version/check",
 })
 

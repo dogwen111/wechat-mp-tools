@@ -3,14 +3,12 @@
 微信公众号 + RSS 独立服务
 
 只注册公众号相关的蓝图：登录、账号、文章、下载、代理、RSS。
-抖音 / 快手 / 小红书 / B 站 / 视频号 / 转码 / 自动更新等模块完全不导入，
-因此第三方依赖从 10+ 个降到 4 个，镜像可以做得很小。
 
 启动：
     python app_mp.py --host 0.0.0.0 --port 5200
 
 与 app.py 的关系：
-    app.py 是桌面版的完整入口（含所有平台）；本文件是它的子集，
+    app.py 是桌面版入口；本文件是它的子集，
     只用于「公众号 + RSS」的服务端部署。两者共用 backend/ 代码，不重复实现。
 """
 
@@ -44,6 +42,7 @@ from backend.auth import auth_bp
 from backend.config import APP_VERSION, ensure_dirs, get_settings, save_settings
 from backend.admin_auth import init_admin_auth, bootstrap_on_startup
 from backend.proxy import proxy_bp
+from backend.waterwall import waterwall_bp
 
 ENABLED_MODULES = [
     "公众号登录（微信读书扫码）",
@@ -66,6 +65,7 @@ app.register_blueprint(accounts_bp)
 app.register_blueprint(articles_bp)
 app.register_blueprint(account_pool_bp)
 app.register_blueprint(proxy_bp)
+app.register_blueprint(waterwall_bp)
 
 ensure_dirs()
 migrate_legacy_config()
@@ -98,7 +98,7 @@ def capabilities():
         "mode": "mp-only",
         "version": APP_VERSION,
         "enabled": ENABLED_MODULES,
-        "disabled": ["抖音", "快手", "小红书", "哔哩哔哩", "微信视频号", "字幕擦除", "客户端自动更新"],
+        "updates": False,
     })
 
 

@@ -18,7 +18,7 @@ def test_classify_entrypoints():
 
 
 def test_classify_backend():
-    assert classify_path(PurePosixPath("backend/douyin.py")) == "backend"
+    assert classify_path(PurePosixPath("backend/articles.py")) == "backend"
 
 
 def test_classify_frontend():
@@ -73,13 +73,7 @@ def test_cli_json_output():
     assert data["root"].startswith("/"), "root must be absolute"
     assert len(data["tracked_files"]) > 100, f"expected >100 tracked files, got {len(data['tracked_files'])}"
     groups = data["groups"]
-    assert "backend/douyin.py" in groups["backend"], "backend/douyin.py missing from backend group"
-    # Vendored group must appear in output with tracked vendored files
-    assert "vendored" in groups, "vendored group must appear in output"
-    assert any(f.startswith("backend/subtitle_remover/") for f in groups["vendored"]), \
-        "vendored group must contain backend/subtitle_remover files"
-    assert any(f.startswith("injection_scripts/lib/") for f in groups["vendored"]), \
-        "vendored group must contain injection_scripts/lib files"
+    assert "backend/articles.py" in groups["backend"], "backend/articles.py missing from backend group"
     # No group should contain graphify-out paths
     for group_name, files in groups.items():
         for f in files:
@@ -109,7 +103,7 @@ def test_cli_excludes_untracked_scratch_files():
 
 
 def test_cli_non_ascii_paths_preserved():
-    """C-quoted non-ASCII paths like docs/B站模块设计实现文档.md must appear in groups.docs."""
+    """C-quoted non-ASCII paths like docs/账号池设计文档.md must appear in groups.docs."""
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--root", str(ROOT), "--json"],
         capture_output=True,
@@ -123,5 +117,5 @@ def test_cli_non_ascii_paths_preserved():
     cn_docs = [f for f in docs_files if any(ord(c) > 127 for c in f)]
     assert len(cn_docs) >= 1, f"no unescaped CJK paths in docs group; docs={docs_files}"
     # The specific file must be present with its real Unicode name
-    assert "docs/B站模块设计实现文档.md" in docs_files, \
-        "docs/B站模块设计实现文档.md missing from docs group (C-quoting bug)"
+    assert "docs/账号池设计文档.md" in docs_files, \
+        "docs/账号池设计文档.md missing from docs group (C-quoting bug)"

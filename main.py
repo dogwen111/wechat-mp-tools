@@ -40,12 +40,6 @@ from backend.runtime import configure_runtime, log_file, write_startup_error
 # PyInstaller 打包时防止多进程死循环（Playwright 依赖 multiprocessing）
 multiprocessing.freeze_support()
 
-# 独立代理子进程模式（打包为单一二进制后，作为子进程启动 mitmproxy 工作线程）
-if "--proxy-worker" in sys.argv:
-    from backend.proxy_worker import main as proxy_worker_main
-    proxy_worker_main()
-    sys.exit(0)
-
 configure_runtime()
 
 # ── 修复打包后白屏：当 console=False 时 stdout/stderr 为 None，
@@ -59,10 +53,8 @@ if sys.stderr is None:
 # ── 路径与端口初始化 ──────────────────────────────────────
 
 def find_free_port(start=5200, end=5220):
-    """动态查找可用端口，防冲突（跳过预留给视频号代理的 5202 端口）"""
+    """动态查找可用端口，防冲突"""
     for port in range(start, end + 1):
-        if port == 5202:
-            continue
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind(('127.0.0.1', port))
@@ -85,11 +77,6 @@ def wait_for_server(port, timeout=15):
 
 def on_closing():
     """窗口关闭回调，彻底杀死后台线程与整个进程"""
-    try:
-        from backend.mitm_proxy import ProxyManager
-        ProxyManager.get_instance().stop()
-    except Exception as e:
-        print(f"Error stopping proxy on close: {e}")
     os._exit(0)
 
 
@@ -311,8 +298,6 @@ if __name__ == '__main__':
         import webview
 
         # 创建桌面端原生容器窗口
-        from backend.desktop_clipboard import DesktopClipboard
-        clipboard_bridge = DesktopClipboard(f'http://127.0.0.1:{port}')
         window = webview.create_window(
             title='微信公众号文章下载管理工具',
             url=f'http://127.0.0.1:{port}/',
@@ -321,9 +306,7 @@ if __name__ == '__main__':
             resizable=True,
             text_select=True,
             zoomable=True,
-            js_api=clipboard_bridge,
         )
-        clipboard_bridge._window = window
 
         # 监听关闭事件以完整关闭后台服务
         window.events.closing += on_closing

@@ -52,17 +52,6 @@ from backend.accounts import accounts_bp
 from backend.articles import articles_bp
 from backend.proxy import proxy_bp
 from backend.account_pool_api import account_pool_bp
-from backend.douyin import douyin_bp
-from backend.douyin_login import douyin_login_bp
-from backend.douyin_auth import douyin_auth_bp
-from backend.kuaishou import kuaishou_bp
-from backend.kuaishou_auth import kuaishou_auth_bp
-from backend.channels import channels_bp
-from backend.transcode import transcode_bp
-from backend.xiaohongshu import xhs_bp
-from backend.xiaohongshu_login import xhs_login_bp
-from backend.bilibili import bilibili_bp
-from backend.bilibili_login import bilibili_login_bp
 from backend.updater import updater_bp
 from backend.waterwall import waterwall_bp
 
@@ -83,28 +72,12 @@ app.register_blueprint(accounts_bp)
 app.register_blueprint(articles_bp)
 app.register_blueprint(proxy_bp)
 app.register_blueprint(account_pool_bp)
-app.register_blueprint(douyin_bp)
-app.register_blueprint(douyin_login_bp)
-app.register_blueprint(douyin_auth_bp)
-app.register_blueprint(kuaishou_bp)
-app.register_blueprint(kuaishou_auth_bp)
-app.register_blueprint(channels_bp)
-app.register_blueprint(transcode_bp)
-app.register_blueprint(xhs_bp)
-app.register_blueprint(xhs_login_bp)
-app.register_blueprint(bilibili_bp)
-app.register_blueprint(bilibili_login_bp)
 app.register_blueprint(updater_bp)
 app.register_blueprint(waterwall_bp)
 
 
 # 确保必要目录与数据库结构就绪
 ensure_dirs()
-try:
-    from backend.mitm_proxy import recover_stale_system_proxy
-    recover_stale_system_proxy()
-except Exception as _proxy_rec_ex:
-    print(f"[Proxy] 启动代理残留恢复跳过: {_proxy_rec_ex}")
 
 # 账号池旧数据迁移与会话激活保活线程
 from backend.account_pool import migrate_legacy_config, start_session_keepalive_thread
@@ -190,15 +163,15 @@ def healthz():
     """容器健康检查（桌面版也可用，方便统一探针）"""
     from flask import jsonify
     from backend.config import APP_VERSION
-    return jsonify({"status": "ok", "version": APP_VERSION, "mode": "full"})
+    return jsonify({"status": "ok", "version": APP_VERSION, "mode": "mp-only"})
 
 
 @app.route("/api/capabilities")
 def capabilities():
-    """完整版能力清单；公众号版由 app_mp.py 返回 mode=mp-only"""
+    """公众号桌面版能力清单"""
     from flask import jsonify
     from backend.config import APP_VERSION
-    return jsonify({"mode": "full", "version": APP_VERSION})
+    return jsonify({"mode": "mp-only", "updates": True, "version": APP_VERSION})
 
 
 # ── 启动 ──────────────────────────────────────────────────
@@ -232,20 +205,7 @@ def main():
     if not args.no_browser:
         threading.Thread(target=open_browser, args=(args.port,), daemon=True).start()
 
-    try:
-        app.run(
-            host=args.host,
-            port=args.port,
-            debug=args.debug,
-            threaded=True,
-        )
-    finally:
-        try:
-            from backend.mitm_proxy import ProxyManager
-            ProxyManager.get_instance().stop()
-        except Exception as ep:
-            print(f"Error stopping Channels proxy on shutdown: {ep}")
-
+    app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)
 
 
 if __name__ == "__main__":

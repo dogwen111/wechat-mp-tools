@@ -91,10 +91,6 @@ def _make_app():
     def auth_status():
         return jsonify({"logged_in": False})
 
-    @app.route("/api/transcode/check-ffmpeg")
-    def check_ffmpeg():
-        return jsonify({"available": True})
-
     @app.route("/api/version/check")
     def version_check():
         return jsonify({"has_update": False})
@@ -564,7 +560,6 @@ def test_user_crud_validation_and_viewer_rbac(app, client):
         "/api/account-pool",
         "/api/account-pool/summary",
         "/api/auth/status",
-        "/api/transcode/check-ffmpeg",
         "/api/version/check",
         "/api/admin/me",
     ):

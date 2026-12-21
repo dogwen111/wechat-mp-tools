@@ -597,14 +597,9 @@ def _spawn_apply_script(script_path: Path, install_mode: str, log_path: Path) ->
 
 
 def _schedule_app_exit(delay: float = 0.8) -> None:
-    """延迟关闭代理与桌面窗口并退出当前进程，让覆盖脚本完成替换。"""
+    """延迟关闭桌面窗口并退出当前进程，让覆盖脚本完成替换。"""
     def _exit_later():
         time.sleep(delay)
-        try:
-            from backend.mitm_proxy import ProxyManager
-            ProxyManager.get_instance().stop()
-        except Exception:
-            pass
         try:
             import webview
             for win in list(getattr(webview, "windows", []) or []):

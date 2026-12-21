@@ -2,9 +2,6 @@
  * 微信公众号文章下载管理工具 — 全局应用管理器
  */
 const App = {
-    ffmpegAvailable: true,
-    isDouyinLoggedIn: false,
-    douyinAccountInfo: null,
     _updateInfo: null,
     _updatePollTimer: null,
     _appStarted: false,
@@ -40,13 +37,6 @@ const App = {
         // 首次加载认证状态（非阻塞，不影响页面首屏渲染速度）
         this.checkAuthStatus();
 
-        // 检查 ffmpeg 可用状态
-        try {
-            await this.checkFFmpegStatus();
-        } catch (e) {
-            console.error('Failed to run initial checkFFmpegStatus:', e);
-        }
-
         // 初始化路由
         Router.init();
 
@@ -65,7 +55,15 @@ const App = {
         }, 30000);
 
         // 延迟 3 秒检查版本更新（非阻塞）
-        setTimeout(() => this.checkForUpdates(), 3000);
+        const version = document.getElementById('version-display');
+        if (version) version.hidden = true;
+        API.get('/api/capabilities', { showError: false }).then(cap => {
+            if (version) version.style.display = cap.updates ? 'inline-flex' : 'none';
+            if (cap.updates) {
+                if (version) version.hidden = false;
+                setTimeout(() => this.checkForUpdates(), 3000);
+            }
+        }).catch(() => {});
     },
 
     async checkAuthStatus() {
@@ -73,50 +71,10 @@ const App = {
             // 微信登录状态
             const wechatData = await API.auth.status();
             
-            // 抖音登录状态
-            let dyData = { logged_in: false };
-            try {
-                dyData = await API.get('/api/douyin-auth/status', { showError: false });
-            } catch (e) {
-                if (e && e.code === 'AUTH_REQUIRED') throw e;
-            }
-            
-            // 小红书登录状态
-            let xhsData = { logged_in: false };
-            try {
-                xhsData = await API.xhs.auth.status();
-            } catch (e) {
-                // ignore
-            }
-
-            // B站登录状态
-            let biliData = { logged_in: false };
-            try {
-                biliData = await API.bili.auth.status();
-            } catch (e) {
-                // ignore
-            }
-            
-            const prevLoggedIn = this.isDouyinLoggedIn;
-            this.isDouyinLoggedIn = !!dyData.logged_in;
-            this.douyinAccountInfo = dyData.account_info || null;
-            
             this.updateLoginStatus(
-                wechatData.logged_in, 
+                wechatData.logged_in,
                 wechatData.expired || wechatData.may_expired,
-                this.isDouyinLoggedIn,
-                !!xhsData.logged_in,
-                !!biliData.logged_in
             );
-
-            if (this.isDouyinLoggedIn && !prevLoggedIn) {
-                const promptEl = document.getElementById('dy-login-prompt-page');
-                if (promptEl && promptEl.style.display === 'block') {
-                    promptEl.style.display = 'none';
-                    Router.refreshCurrent();
-                }
-            }
-
             // 账号池踢出事件轮询（全局提示，仅管理员在未待改密时消费队列）
             const skipKickPoll = typeof AdminAuth !== 'undefined' && AdminAuth.enabled
                 && (!AdminAuth.user || AdminAuth.user.role !== 'admin' || AdminAuth.mustChangePassword);
@@ -132,37 +90,14 @@ const App = {
             }
         } catch (err) {
             console.error('Failed to fetch auth status:', err);
-            this.updateLoginStatus(false, false, false);
+            this.updateLoginStatus(false);
         }
     },
 
-    async checkFFmpegStatus() {
-        try {
-            const data = await API.transcode.checkFFmpeg();
-            const transcodeNav = document.getElementById('nav-transcode');
-            if (transcodeNav) transcodeNav.style.display = 'flex';
-            this.ffmpegAvailable = !!(data && data.available);
-        } catch (err) {
-            console.error('Failed to check ffmpeg status:', err);
-            const transcodeNav = document.getElementById('nav-transcode');
-            if (transcodeNav) transcodeNav.style.display = 'flex';
-            this.ffmpegAvailable = false;
-        }
-    },
-
-    updateLoginStatus(loggedIn, mayExpired = false, dyLoggedIn = false, xhsLoggedIn = false, biliLoggedIn = false) {
+    updateLoginStatus(loggedIn, mayExpired = false) {
         const wechatDot = document.getElementById('login-status-dot');
         const wechatIndicator = document.getElementById('status-indicator');
         const wechatText = document.getElementById('status-text');
-
-        const dyIndicator = document.getElementById('dy-status-indicator');
-        const dyText = document.getElementById('dy-status-text');
-
-        const xhsIndicator = document.getElementById('xhs-status-indicator');
-        const xhsText = document.getElementById('xhs-status-text');
-
-        const biliIndicator = document.getElementById('bili-status-indicator');
-        const biliText = document.getElementById('bili-status-text');
 
         // 更新微信状态显示
         if (loggedIn) {
@@ -180,33 +115,6 @@ const App = {
             if (wechatText) wechatText.textContent = '未登录';
             if (wechatDot) wechatDot.style.backgroundColor = 'transparent';
         }
-
-        // 更新抖音状态显示
-        if (dyLoggedIn) {
-            if (dyIndicator) dyIndicator.className = 'status-dot online';
-            if (dyText) dyText.textContent = 'Cookie 已配置';
-        } else {
-            if (dyIndicator) dyIndicator.className = 'status-dot warning';
-            if (dyText) dyText.textContent = '需要登录 Cookie';
-        }
-
-        // 更新小红书状态显示
-        if (xhsLoggedIn) {
-            if (xhsIndicator) xhsIndicator.className = 'status-dot online';
-            if (xhsText) xhsText.textContent = 'Cookie 已配置';
-        } else {
-            if (xhsIndicator) xhsIndicator.className = 'status-dot warning';
-            if (xhsText) xhsText.textContent = '需要登录 Cookie';
-        }
-
-        // 更新B站状态显示
-        if (biliLoggedIn) {
-            if (biliIndicator) biliIndicator.className = 'status-dot online';
-            if (biliText) biliText.textContent = 'Cookie 已配置';
-        } else {
-            if (biliIndicator) biliIndicator.className = 'status-dot warning';
-            if (biliText) biliText.textContent = '需要登录 Cookie';
-        }
     },
 
     initSidebarAccordion() {
@@ -222,7 +130,7 @@ const App = {
     },
 
     toggleNavGroup(targetGroup) {
-        const groups = ['wechat', 'wechat_channels', 'douyin', 'xiaohongshu', 'kuaishou', 'bilibili', 'common'];
+        const groups = ['wechat', 'common'];
         groups.forEach(g => {
             const itemsEl = document.getElementById(`items-${g}`);
             const titleEl = document.querySelector(`.nav-group-title[data-group="${g}"]`);
@@ -246,120 +154,6 @@ const App = {
         });
     },
 
-    async downloadChannelsVideo(videoUrl, description, createtime, decryptKey, onSuccessCallback, metadata = {}) {
-        if (!videoUrl) {
-            Toast.error('下载链接无效');
-            return;
-        }
-
-        let taskId = null;
-        let isDownloading = true;
-
-        Modal.open({
-            title: '📥 正在下载视频到本地',
-            preventClose: true,
-            content: `
-                <div style="padding: 10px 0;">
-                    <p style="font-size: 0.95rem; color: var(--text-secondary); margin-bottom: 20px; line-height: 1.5; word-break: break-all;">
-                        视频: <strong style="color: var(--text-primary); font-size: 1rem;">${this.esc(description || '视频号视频')}</strong>
-                    </p>
-                    <div style="background: #eee; border-radius: 8px; height: 16px; overflow: hidden; margin-bottom: 12px; position: relative;">
-                        <div id="single-download-progress-bar" style="background: var(--primary); height: 100%; width: 0%; transition: width 0.3s; border-radius: 8px;"></div>
-                    </div>
-                    <div style="display: flex; justify-content: space-between; font-size: 0.9rem; margin-bottom: var(--spacing-md);">
-                        <span id="single-download-progress-text" style="font-weight: 500; color: var(--text-primary);">正在连接视频服务器...</span>
-                        <span id="single-download-progress-percent" style="font-weight: 600; color: var(--primary);">0%</span>
-                    </div>
-                </div>
-            `,
-            footer: `
-                <button class="btn btn-secondary" id="btn-single-download-cancel" style="background: #ff3b30; color: white; border-color: rgba(255,59,48,0.2); font-weight: 500;">终止下载</button>
-            `,
-            onClose: () => {
-                isDownloading = false;
-                if (taskId) {
-                    API.channels.cancelDownload(taskId).catch(e => console.error("Cancel failed:", e));
-                }
-            }
-        });
-
-        try {
-            const startRes = await API.channels.downloadAsync(videoUrl, description, createtime, decryptKey, metadata);
-            if (!startRes.success || !startRes.task_id) {
-                throw new Error(startRes.error || '无法启动下载任务');
-            }
-            taskId = startRes.task_id;
-        } catch (err) {
-            isDownloading = false;
-            Modal.close();
-            Toast.error('启动下载失败: ' + err.message);
-            return;
-        }
-
-        const cancelBtn = document.getElementById('btn-single-download-cancel');
-        if (cancelBtn) {
-            cancelBtn.onclick = async () => {
-                cancelBtn.disabled = true;
-                cancelBtn.textContent = '正在取消...';
-                try {
-                    await API.channels.cancelDownload(taskId);
-                } catch (e) {
-                    console.error(e);
-                }
-            };
-        }
-
-        const pollInterval = setInterval(async () => {
-            if (!isDownloading) {
-                clearInterval(pollInterval);
-                return;
-            }
-
-            try {
-                const res = await API.channels.getDownloadStatus(taskId);
-                if (res.status === 'downloading') {
-                    const pct = res.progress || 0;
-                    const pb = document.getElementById('single-download-progress-bar');
-                    const pt = document.getElementById('single-download-progress-text');
-                    const pp = document.getElementById('single-download-progress-percent');
-                    if (pb) pb.style.width = `${pct}%`;
-                    if (pp) pp.textContent = `${pct}%`;
-                    
-                    let detailText = `已下载 ${pct}%`;
-                    if (res.downloaded && res.total) {
-                        detailText = `${res.downloaded} / ${res.total}`;
-                        if (res.speed) {
-                            detailText += ` · ${res.speed}`;
-                        }
-                    } else if (res.speed) {
-                        detailText = `已下载 ${pct}% · ${res.speed}`;
-                    }
-                    if (pt) pt.textContent = detailText;
-                } else if (res.status === 'success') {
-                    clearInterval(pollInterval);
-                    isDownloading = false;
-                    Modal.close();
-                    Toast.success('视频下载成功！');
-                    if (onSuccessCallback) {
-                        onSuccessCallback(res.result);
-                    }
-                } else if (res.status === 'failed') {
-                    clearInterval(pollInterval);
-                    isDownloading = false;
-                    Modal.close();
-                    Toast.error('下载失败: ' + (res.error || '未知错误'));
-                } else if (res.status === 'cancelled') {
-                    clearInterval(pollInterval);
-                    isDownloading = false;
-                    Modal.close();
-                    Toast.info('下载已取消');
-                }
-            } catch (err) {
-                console.error("Polling error:", err);
-            }
-        }, 400);
-    },
-
     async checkForUpdates() {
         try {
             const data = await API.version.check();
@@ -370,7 +164,7 @@ const App = {
                     if (dot) dot.style.display = 'inline-block';
                     const versionText = document.getElementById('version-text');
                     if (versionText) {
-                        versionText.textContent = `Media Tools v${data.current_version} (有新版本)`;
+                        versionText.textContent = `WeChat MP v${data.current_version} (有新版本)`;
                         versionText.style.color = '#ff9500';
                     }
                 } else {
@@ -378,7 +172,7 @@ const App = {
                     if (dot) dot.style.display = 'none';
                     const versionText = document.getElementById('version-text');
                     if (versionText) {
-                        versionText.textContent = `Media Tools v${data.current_version}`;
+                        versionText.textContent = `WeChat MP v${data.current_version}`;
                         versionText.style.color = '';
                     }
                 }
@@ -434,7 +228,7 @@ const App = {
                 if (dot) dot.style.display = 'inline-block';
                 const versionText = document.getElementById('version-text');
                 if (versionText) {
-                    versionText.textContent = `Media Tools v${data.current_version} (有新版本)`;
+                    versionText.textContent = `WeChat MP v${data.current_version} (有新版本)`;
                     versionText.style.color = '#ff9500';
                 }
             } else {
@@ -442,7 +236,7 @@ const App = {
                 if (dot) dot.style.display = 'none';
                 const versionText = document.getElementById('version-text');
                 if (versionText) {
-                    versionText.textContent = `Media Tools v${data.current_version}`;
+                    versionText.textContent = `WeChat MP v${data.current_version}`;
                     versionText.style.color = '';
                 }
             }
@@ -701,102 +495,6 @@ const App = {
         } catch (e) {
             Toast.error('打开目录失败');
         }
-    },
-
-    async ensureFFmpeg(onSuccess) {
-        try {
-            const check = await API.transcode.checkFFmpeg();
-            if (check && check.available) {
-                if (onSuccess) onSuccess();
-                return;
-            }
-        } catch (e) {
-            console.error('Check FFmpeg failed', e);
-        }
-
-        Modal.open({
-            title: '⚠️ 缺少 FFmpeg 运行环境',
-            preventClose: false,
-            content: `
-                <div style="padding: 10px 0;">
-                    <p style="font-size: 0.92rem; color: var(--text-secondary); line-height: 1.5; margin-bottom: var(--spacing-md);">
-                        系统未检测到 FFmpeg 环境。B站视频下载、音频合并和视频转码需要本地安装有 FFmpeg 才能正常运行。
-                    </p>
-                    <p style="font-size: 0.92rem; color: var(--text-secondary); line-height: 1.5; margin-bottom: 20px;">
-                        为了保持软件打包体积轻量化，我们不默认捆绑 FFmpeg。您可以点击下方按钮<strong>一键下载并配置静态 FFmpeg 环境</strong>（大小约 15MB）。
-                    </p>
-                    <div id="ffmpeg-dl-progress-container" style="display: none; margin-bottom: 12px;">
-                        <div style="font-size: 0.88rem; margin-bottom: 6px; color: var(--text-primary); font-weight: 500;" id="ffmpeg-dl-status-text">正在初始化下载...</div>
-                        <div style="background: var(--border-color); border-radius: 6px; height: 12px; overflow: hidden; position: relative;">
-                            <div id="ffmpeg-dl-bar" style="background: var(--primary); height: 100%; width: 0%; transition: width 0.3s; border-radius: 6px;"></div>
-                        </div>
-                    </div>
-                </div>
-            `,
-            footer: `
-                <button class="btn btn-secondary" id="btn-ffmpeg-dl-cancel" onclick="Modal.close()">暂不配置</button>
-                <button class="btn btn-primary" id="btn-ffmpeg-dl-start">一键下载配置</button>
-            `,
-            onOpen: () => {
-                const btnStart = document.getElementById('btn-ffmpeg-dl-start');
-                const btnCancel = document.getElementById('btn-ffmpeg-dl-cancel');
-                if (btnStart) {
-                    btnStart.onclick = async () => {
-                        btnStart.disabled = true;
-                        btnCancel.disabled = true;
-                        document.getElementById('ffmpeg-dl-progress-container').style.display = 'block';
-                        
-                        try {
-                            await API.transcode.downloadFFmpeg();
-                            this.pollFFmpegDownloadProgress(onSuccess);
-                        } catch (err) {
-                            Toast.error('启动下载失败: ' + err.message);
-                            btnStart.disabled = false;
-                            btnCancel.disabled = false;
-                        }
-                    };
-                }
-            }
-        });
-    },
-
-    pollFFmpegDownloadProgress(onSuccess) {
-        const text = document.getElementById('ffmpeg-dl-status-text');
-        const bar = document.getElementById('ffmpeg-dl-bar');
-        const btnStart = document.getElementById('btn-ffmpeg-dl-start');
-        const btnCancel = document.getElementById('btn-ffmpeg-dl-cancel');
-        
-        let pollId = setInterval(async () => {
-            try {
-                const st = await API.transcode.downloadFFmpegStatus();
-                
-                if (st.status === 'downloading') {
-                    if (text) text.textContent = `正在下载 FFmpeg / FFprobe ... ${st.progress}%`;
-                    if (bar) bar.style.width = `${st.progress}%`;
-                } else if (st.status === 'unzipping') {
-                    if (text) text.textContent = `正在解压缩并配置环境...`;
-                    if (bar) bar.style.width = `95%`;
-                } else if (st.status === 'completed') {
-                    clearInterval(pollId);
-                    if (text) text.textContent = `配置成功！即将自动刷新...`;
-                    if (bar) bar.style.width = `100%`;
-                    Toast.success('FFmpeg 环境下载并配置成功！');
-                    await this.checkFFmpegStatus();
-                    setTimeout(() => {
-                        Modal.close();
-                        window.location.reload();
-                    }, 1200);
-                } else if (st.status === 'failed') {
-                    clearInterval(pollId);
-                    if (text) text.textContent = `配置失败: ${st.error || '未知错误'}`;
-                    Toast.error('配置 FFmpeg 失败: ' + (st.error || '网络超时'));
-                    if (btnStart) btnStart.disabled = false;
-                    if (btnCancel) btnCancel.disabled = false;
-                }
-            } catch (err) {
-                console.error('Poll FFmpeg progress failed', err);
-            }
-        }, 1000);
     },
 
     showDisclaimer() {

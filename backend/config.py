@@ -44,18 +44,6 @@ DEFAULT_HEADERS = {
 
 # ── 默认应用设置 ──────────────────────────────────────────
 DEFAULT_SETTINGS = {
-    "save_media_text": False,
-    "media_use_folders": False,
-    "media_bili_subtitle": False,
-    "media_bili_danmaku": False,
-    "media_bili_poster": False,
-    "save_xhs_html": False,
-    "save_douyin_bgm": True,
-    "channels_filename_template": "",
-    "channels_download_concurrency": 2,
-    "channels_download_retries": 3,
-    "channels_browse_capture": True,
-    "channels_browse_max_items": 500,
     "download_dir": str(OUTPUT_DIR),
     "page_size": 10,
     "max_articles": 50,
@@ -157,11 +145,6 @@ def save_json(filepath: Path, data):
 def get_settings() -> dict:
     """获取应用设置"""
     settings = load_json(APP_SETTINGS_FILE, DEFAULT_SETTINGS.copy())
-    # 兼容老版本 B 站弹幕/字幕配置键，防止升级后静默失效
-    if "media_bili_danmaku" not in settings and "bili_download_danmaku" in settings:
-        settings["media_bili_danmaku"] = bool(settings["bili_download_danmaku"])
-    if "media_bili_subtitle" not in settings and "bili_download_subtitle" in settings:
-        settings["media_bili_subtitle"] = bool(settings["bili_download_subtitle"])
     # 合并默认值（防止缺少新增的配置项）
     for key, val in DEFAULT_SETTINGS.items():
         if key not in settings:
