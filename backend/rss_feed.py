@@ -30,6 +30,7 @@ from urllib.parse import quote, urlencode
 from flask import Response
 
 from backend import db
+from backend.rss_proxy import feed_links
 from backend.article_service import article_keys
 from backend.avatar_cache import article_avatar, avatar_account_ids, cache_avatar
 from backend.config import (
@@ -386,54 +387,37 @@ def _read_content(item: dict, base_url: str) -> str:
     return ""
 
 
-def _local_link(base_url: str, item: dict) -> str:
-    path = item.get("path") or ""
-    if not path:
-        return ""
-    try:
-        p = Path(path)
-        if not p.exists():
-            return ""
-        html_file = _find_article_html(p)
-        parent, name = p.parent.name, p.name
-        file_name = html_file.name if html_file else f"{name}.html"
-    except OSError:
-        return ""
-    return "%sapi/articles/serve-file/%s/%s/%s" % (
-        base_url,
-        quote(parent, safe=""),
-        quote(name, safe=""),
-        quote(file_name, safe=""),
-    )
+def _summary(item, link):
+    return f'<p>{_text(item["digest"])}</p><p><a href="{_attr(link)}">阅读全文</a></p>'
 
 
 def render_feed(items: list, title: str, description: str,
                 base_url: str, fulltext: bool = True, image_url: str = "") -> str:
     xml_items = []
     for item in items:
-        # 本地有落盘文件就走本地预览链接，否则回落到公众号原始链接
-        xml_link = _local_link(base_url, item) or item["link"]
+        xml_link, cover = feed_links(item, base_url)
         if not xml_link:
             continue
 
-        pub_ts = item["published"] or time.time()
+        pub_ts = item["published"]
         parts = [
             "    <item>",
             "      <title>%s</title>" % _text(item["title"]),
             "      <link>%s</link>" % _text(xml_link),
-            "      <guid isPermaLink=\"false\">%s</guid>" % _text(item["link"] or xml_link),
-            "      <pubDate>%s</pubDate>" % formatdate(pub_ts, usegmt=True),
+            "      <guid isPermaLink=\"false\">%s</guid>" % _text(item.get("guid") or item["link"] or xml_link),
             "      <description>%s</description>" % _text(item["digest"]),
         ]
+        if pub_ts:
+            parts.append("      <pubDate>%s</pubDate>" % formatdate(pub_ts, usegmt=True))
         if item.get("author"):
             parts.append("      <dc:creator>%s</dc:creator>" % _text(item["author"]))
-        if item["cover"]:
+        if cover:
             parts.append(
                 '      <enclosure url="%s" type="image/jpeg" length="0"/>'
-                % _attr(item["cover"])
+                % _attr(cover)
             )
         if fulltext:
-            content = _read_content(item, base_url)
+            content = _summary(item, xml_link)
             if content:
                 parts.append(
                     "      <content:encoded>%s</content:encoded>" % _cdata(content)
@@ -487,24 +471,24 @@ def render_json_feed(items: list, title: str, description: str, base_url: str,
     """JSON Feed 1.1，与 render_feed 共用同一份条目数据与链接/正文处理。"""
     json_items = []
     for item in items:
-        url = _local_link(base_url, item) or item["link"]
+        url, cover = feed_links(item, base_url)
         if not url:
             continue
-        entry = {"id": item["link"] or url, "url": url}
+        entry = {"id": item.get("guid") or item["link"] or url, "url": url}
         # if item["link"] and item["link"] != url:
         #     entry["external_url"] = item["link"]
         if item["title"]:
             entry["title"] = item["title"]
         if item["digest"]:
             entry["summary"] = item["digest"]
-        content = _read_content(item, base_url) if fulltext else ""
+        content = _summary(item, url) if fulltext else ""
         if content:
             entry["content_html"] = content
         else:
             # 规范要求 content_html / content_text 至少有一个
             entry["content_text"] = item["digest"]
-        if item["cover"]:
-            entry["image"] = item["cover"]
+        if cover:
+            entry["image"] = cover
         if item["published"]:
             entry["date_published"] = _rfc3339(item["published"])
         if item.get("author"):

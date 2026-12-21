@@ -71,7 +71,7 @@ const SettingsPage = {
                                 </label>
                                 <label class="form-checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
                                     <input type="checkbox" id="setting-save-videos" style="width: 18px; height: 18px; accent-color: var(--primary);" />
-                                    <span>文章视频 (media/)</span>
+                                    <span>文章音视频 (media/)</span>
                                 </label>
                                 <label class="form-checkbox-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;">
                                     <input type="checkbox" id="setting-save-text" style="width: 18px; height: 18px; accent-color: var(--primary);" />
@@ -226,14 +226,28 @@ const SettingsPage = {
 
                 <!-- RSS Feed 输出服务与外部访问配置 -->
                 <div class="card">
+                    <div class="card-header"><h3 class="card-title">文章内容缓存</h3></div>
+                    <div class="card-body">
+                        <span id="content-cache-stats">正在统计…</span>
+                        <button class="btn btn-secondary btn-sm" onclick="SettingsPage.contentCache('images')">清理图片缓存</button>
+                        <button class="btn btn-secondary btn-sm" onclick="SettingsPage.contentCache('all')">清理全部内容缓存</button>
+                        <div class="form-hint">阅读和下载共享正文及图片，长期保留。清理不会删除下载文件、历史或文章列表。</div>
+                    </div>
                     <div class="card-header">
                         <h3 class="card-title">🌐 RSS Feed 订阅服务与公网安全</h3>
                     </div>
                     <div class="card-body" style="padding: 0 var(--spacing-md) var(--spacing-md);">
                         <div class="form-group" style="margin-top: var(--spacing-md);">
+                            <label class="form-checkbox-label" for="setting-rss-include-cached">
+                                <input type="checkbox" id="setting-rss-include-cached" checked>
+                                <span>收录已缓存但未下载的文章</span>
+                            </label>
+                            <div class="form-hint">仅输出已开启自动订阅的公众号。打开文章时获取并缓存正文。封面取自文章列表，首次打开时后台缓存图片，音视频仅代理转发。</div>
+                        </div>
+                        <div class="form-group" style="margin-top: var(--spacing-md);">
                             <label class="form-label" for="setting-rss-base-url">对外基准地址 (RSS_BASE_URL)</label>
                             <input type="url" class="form-input" id="setting-rss-base-url" placeholder="例如：https://rss.example.com （反代后的外部域名，留空则自动跟随当前访问地址）" />
-                            <div class="form-hint">当使用 Lucky / Nginx 反向代理时，请填写外部访问的完整协议与域名。配置后，前端弹出的 RSS 复制地址与 XML 内容中的图片附件链接将始终使用此基准地址。</div>
+                            <div class="form-hint">当使用 Lucky / Nginx 反向代理时，请填写外部访问的完整协议与域名。配置后，RSS 订阅地址和本地阅读链接将使用此基准地址。</div>
                         </div>
                         <div class="form-group" style="margin-top: var(--spacing-md);">
                             <label class="form-label" for="setting-rss-token">RSS 订阅安全令牌 (RSS_TOKEN)</label>
@@ -282,7 +296,24 @@ const SettingsPage = {
         }
     },
 
+    async contentCache(scope = '') {
+        const stats = document.getElementById('content-cache-stats');
+        const label = scope === 'images' ? '图片' : '全部图文';
+        if (!stats || (scope && !confirm('确定清理' + label + '缓存？已下载的文件将保留。'))) return;
+        const mb = bytes => (bytes / 1048576).toFixed(2) + ' MB';
+        try {
+            const result = await API.request('/api/articles/content-cache' + (scope ? '?scope=' + scope : ''),
+                {method: scope ? 'DELETE' : 'GET'});
+            stats.textContent = '正文 ' + result.count + ' 篇（' + mb(result.bytes) + '） · 图片 ' +
+                result.images + ' 张（' + mb(result.image_bytes) + '） · 合计 ' + mb(result.bytes + result.image_bytes) +
+                ' · 图文完整 ' + result.complete + ' 篇 · 待补齐 ' + result.partial + ' 篇 ';
+        } catch {
+            stats.textContent = '无法读取内容缓存信息';
+        }
+    },
+
     async loadSettings() {
+        this.contentCache();
         try {
             const data = await API.settings.get();
             this.settings = data;
@@ -351,6 +382,8 @@ const SettingsPage = {
         if (rssSchedulesEnabled) rssSchedulesEnabled.checked = !!data.rss_interval_schedules_enabled;
         if (rssUploadEnabled) rssUploadEnabled.checked = data.rss_upload_enabled !== undefined ? !!data.rss_upload_enabled : false;
         if (rssUploadUrl) rssUploadUrl.value = data.rss_upload_url || '';
+        const includeCached = document.getElementById('setting-rss-include-cached');
+        if (includeCached) includeCached.checked = data.rss_include_cached !== false;
         if (rssBaseUrl) rssBaseUrl.value = data.rss_base_url || '';
         if (rssToken) rssToken.value = data.rss_token || '';
         
@@ -596,6 +629,7 @@ const SettingsPage = {
             rss_interval_schedules: collectedSchedules,
             rss_upload_enabled: rssUploadEnabled ? rssUploadEnabled.checked : false,
             rss_upload_url: rssUploadUrl ? rssUploadUrl.value.trim() : '',
+            rss_include_cached: document.getElementById('setting-rss-include-cached')?.checked !== false,
             rss_base_url: rssBaseUrl ? rssBaseUrl.value.trim() : '',
             rss_token: rssToken ? rssToken.value.trim() : '',
         };
@@ -637,6 +671,7 @@ const SettingsPage = {
                 rss_interval_schedules: [],
                 rss_upload_enabled: false,
                 rss_upload_url: '',
+                rss_include_cached: true,
                 rss_base_url: '',
                 rss_token: '',
             };

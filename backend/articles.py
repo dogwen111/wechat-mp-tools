@@ -30,6 +30,7 @@ from backend.accounts import biz_to_book_id
 from backend.wechat_url import normalize_wechat_short_url, short_id_from_review_id
 from backend.runtime import desktop_available, host_path_hint, release_memory
 from backend.request_profile import sleep_backoff
+from backend import article_content, article_image_cache, rss_proxy
 from backend.article_service import ArticleService, serialized_history, downloads_active, article_key
 from backend.db import get_article_list_cache, save_article_list_cache, remove_history, serialize_article_cache
 
@@ -826,8 +827,13 @@ def _cache_info(cache, *, hit, source, stale=False):
 
 def _article_response(cache, page, begin, total, can_continue, *, hit, source, stale=False):
     """统一构造文章列表响应，避免多处重复。"""
+    def with_status(row):
+        key = article_key(row)
+        cached = article_content.present(key)
+        return dict(row, content_cached=cached, image_cache=article_image_cache.progress(key, cached))
+
     return {
-        "articles": page,
+        "articles": [with_status(row) for row in page],
         "total": total,
         "can_msg_continue": can_continue,
         "begin": begin,
@@ -2344,11 +2350,26 @@ def get_rss(account=None):
 
     具体实现见 backend/rss_feed.py：
       - 每次请求只读一次 rss_articles.json 并建索引（原实现按账号重复全量解析）
-      - 按发布时间倒序，支持 ?limit= ?offset= 截断（默认 50，上限 500）
-      - ?full=0 只输出摘要，不读 content.txt
+      - 按发布时间倒序，支持 ?limit= ?offset= 截断（显式指定 limit 时上限 500）
+      - 打开签名阅读链接时获取正文，?full=0 省略摘要中的阅读按钮
       - 进程内缓存 + ETag/304，阅读器轮询基本不产生 IO
       - 反向代理下按 X-Forwarded-* 或 rss_base_url 生成链接
     """
     from backend.rss_feed import rss_response
 
     return rss_response(request, account)
+
+# The /rss/ namespace is public. Both handlers check signatures and active subscriptions.
+articles_bp.add_url_rule("/rss/read/<ident>", view_func=rss_proxy.read_article)
+articles_bp.add_url_rule("/rss/resource/<ident>", view_func=rss_proxy.resource)
+
+
+@articles_bp.route("/content-cache", methods=["GET", "DELETE"])
+def article_content_cache():
+    clear = request.method == "DELETE"
+    scope = request.args.get("scope", "all")
+    if scope not in ("all", "images"):
+        return jsonify(error="未知清理范围"), 400
+    stats = article_content.manage(clear and scope == "all")
+    stats.update(article_image_cache.manage(clear))
+    return jsonify(stats)

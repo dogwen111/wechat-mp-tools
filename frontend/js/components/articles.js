@@ -492,6 +492,10 @@ const ArticlesPage = {
             const globalIdx = this.currentPage * this.pageSize + idx;
             const isSelected = this.selectedArticles.has(globalIdx);
             const time = formatArticleTime(article.update_time);
+            const cache = article.image_cache || {};
+            const status = {none: '未缓存', loading: '缓存中', partial: '部分缓存', complete: '完整缓存'};
+            const cacheLabel = (status[cache.state] || (article.content_cached ? '正文已缓存' : '未缓存')) +
+                (cache.total ? ' ' + Number(cache.saved) + '/' + Number(cache.total) : '');
 
             return `
                 <div class="article-item ${isSelected ? 'selected' : ''}" data-idx="${globalIdx}" onclick="ArticlesPage.handleArticleClick(${globalIdx}, ${idx}, event)">
@@ -518,6 +522,7 @@ const ArticlesPage = {
                         ${article.digest ? `<div class="article-digest">${article.digest}</div>` : ''}
                         <div class="article-meta">
                             ${time ? `<span>📅 ${time}</span>` : ''}
+                            <span>${cacheLabel}</span>
                             ${article.author ? `<span>✍️ ${article.author}</span>` : ''}
                             ${article.is_original ? '<span class="badge badge-info" style="font-size: 0.7rem;">原创</span>' : ''}
                         </div>

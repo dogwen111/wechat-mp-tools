@@ -1475,6 +1475,11 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                 return dest.name
             except (OSError, ValueError, SyntaxError, ImportError):
                 pass
+        if target.name.startswith(("img_", "cover.", "video_cover_")):
+            from backend.article_image_cache import copy_to
+            copied = copy_to(normalize_url(remote), target)
+            if copied:
+                return copied
         return download_resource(remote, target, **kwargs)
 
     # 提取正文区域
@@ -1531,6 +1536,17 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             img_urls.add(normalize_url(m.group(1)))
         for m in re.finditer(r'src="([^"]*mmbiz[^"]*)"', content_html):
             img_urls.add(normalize_url(m.group(1)))
+
+        from backend.article_renderer import BACKGROUND
+        from bs4 import BeautifulSoup
+        for tag in BeautifulSoup(filtered_html, "html.parser").select("[style],video[poster]"):
+            variants = BACKGROUND.findall(tag.get("style", ""))
+            if tag.get("poster"):
+                variants.append(tag["poster"])
+            for variant in variants:
+                remote = normalize_url(variant)
+                if article_content.allowed(remote):
+                    img_urls.add(remote)
 
         video_covers = {normalize_url(v["cover"]) for v in video_iframes if v.get("cover")}
         img_urls = {u for u in img_urls if u not in video_covers}
