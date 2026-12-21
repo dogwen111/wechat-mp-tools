@@ -416,7 +416,7 @@ def find_chromium_executable() -> str | None:
                 candidates.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
                 candidates.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
     else:
-        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "edge"]:
+        for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "edge"]:
             found = shutil.which(name)
             if found:
                 candidates.append(found)
@@ -484,7 +484,6 @@ def export_html_to_pdf(html_path: Path, pdf_path: Path, title: str = "") -> bool
         "--disable-crash-reporter",
         "--disable-breakpad",
         "--disable-dev-shm-usage",
-        "--no-zygote",
         "--no-first-run",
         "--disable-background-networking",
         "--mute-audio",
@@ -494,7 +493,7 @@ def export_html_to_pdf(html_path: Path, pdf_path: Path, title: str = "") -> bool
 
     # 容器内通常以 root 运行，Chrome 的沙箱在这种环境下起不来，会直接退出导致导出静默失败
     if hasattr(os, "geteuid") and os.geteuid() == 0:
-        cmd.insert(1, "--no-sandbox")
+        cmd[1:1] = ["--no-sandbox", "--no-zygote"]
 
     proc = None
     try:
