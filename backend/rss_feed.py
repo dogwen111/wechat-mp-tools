@@ -387,8 +387,9 @@ def _read_content(item: dict, base_url: str) -> str:
     return ""
 
 
-def _summary(item, link):
-    return f'<p>{_text(item["digest"])}</p><p><a href="{_attr(link)}">阅读全文</a></p>'
+def _summary(item, link, cover):
+    image = f'<img src="{_attr(cover)}" alt="文章封面">' if cover else ""
+    return f'{image}<p>{_text(item["digest"])}</p><p><a href="{_attr(link)}">阅读全文</a></p>'
 
 
 def render_feed(items: list, title: str, description: str,
@@ -412,12 +413,14 @@ def render_feed(items: list, title: str, description: str,
         if item.get("author"):
             parts.append("      <dc:creator>%s</dc:creator>" % _text(item["author"]))
         if cover:
+            parts.append(f'      <media:content url="{_attr(cover)}" medium="image" type="image/jpeg"/>')
+            parts.append(f'      <media:thumbnail url="{_attr(cover)}"/>')
             parts.append(
                 '      <enclosure url="%s" type="image/jpeg" length="0"/>'
                 % _attr(cover)
             )
         if fulltext:
-            content = _summary(item, xml_link)
+            content = _summary(item, xml_link, cover)
             if content:
                 parts.append(
                     "      <content:encoded>%s</content:encoded>" % _cdata(content)
@@ -437,7 +440,7 @@ def render_feed(items: list, title: str, description: str,
 
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
+        '<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
         "  <channel>\n"
         "    <title>%s</title>\n"
         "    <link>%s</link>\n"
@@ -481,7 +484,7 @@ def render_json_feed(items: list, title: str, description: str, base_url: str,
             entry["title"] = item["title"]
         if item["digest"]:
             entry["summary"] = item["digest"]
-        content = _summary(item, url) if fulltext else ""
+        content = _summary(item, url, cover) if fulltext else ""
         if content:
             entry["content_html"] = content
         else:

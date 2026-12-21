@@ -230,6 +230,12 @@ def test_cached_cover_fulltext_and_stable_guid(feed_client, env, tmp_path):
     assert "/rss/read/" in item.findtext("link")
     cover = item.find("enclosure").get("url")
     assert "/rss/resource/" in cover
+    media = item.find("{http://search.yahoo.com/mrss/}content")
+    assert media.get("medium") == "image" and media.get("url") == cover
+    assert item.find("{http://search.yahoo.com/mrss/}thumbnail").get("url") == cover
+    from bs4 import BeautifulSoup
+    summary = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded")
+    assert BeautifulSoup(summary, "html.parser").img["src"] == cover
     assert not env.called and not config.DOWNLOAD_HISTORY_FILE.exists()
 
     local = tmp_path / "公众号" / "同名"
