@@ -15,15 +15,14 @@ flowchart TD
     render_page["Render or restore<br/>the mapped page object"]
     action["Page action calls<br/>api.js fetch wrapper"]
     api["Flask blueprint handles<br/>the API request"]
-    auth_type{"Required platform<br/>and auth type?"}
+    auth_type{"Account status?"}
 
     qr_login["Show platform QR or<br/>credential login flow"]
     reading_account["account_pool schedules<br/>a WeChat Reading credential"]
-    channels_cookie["Channels acquisition uses<br/>Playwright, proxy, and injection"]
     auth_ok{"Credentials<br/>acquired?"}
     auth_error["Return login or<br/>acquisition error"]
 
-    parse["Platform client parses URL,<br/>metadata, media, or article content"]
+    parse["Article client parses URL,<br/>metadata, media, or article content"]
     external["Exchange requests with<br/>external site or CDN"]
     parse_ok{"Parse and access<br/>checks pass?"}
     parse_error["Normalize error and<br/>report it to the SPA"]
@@ -57,10 +56,9 @@ flowchart TD
     api --> auth_type
     auth_type -- "already authenticated" --> parse
     auth_type -- "WeChat Reading credential" --> reading_account
-    auth_type -- "Channels cookie" --> channels_cookie
-    auth_type -- "platform login" --> qr_login
+    auth_type -- "QR login" --> qr_login
+    qr_login --> auth_ok
     reading_account --> auth_ok
-    channels_cookie --> auth_ok
     auth_ok -- "no" --> auth_error --> retry
     auth_ok -- "yes" --> parse
 
