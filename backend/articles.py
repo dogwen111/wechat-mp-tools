@@ -23,14 +23,15 @@ from backend.config import (
     CONFIG_FILE, BASE_URL, DEFAULT_HEADERS, OUTPUT_DIR, DATA_DIR,
     DOWNLOAD_HISTORY_FILE, ACCOUNTS_FILE,
     load_json, save_json, get_settings, get_proxies_dict, report_proxy_status,
-    normalize_wechat_url, get_default_wechat_ua
+    get_default_wechat_ua
 )
 from backend.account_pool import borrow_session, borrow_weread_session, account_pool, get_weread_session
 from backend.accounts import biz_to_book_id
 from backend.wechat_url import normalize_wechat_short_url, short_id_from_review_id
 from backend.runtime import desktop_available, host_path_hint, release_memory
-from backend.request_profile import sleep_backoff, sleep_throttled
-from backend.db import get_article_list_cache, save_article_list_cache
+from backend.request_profile import sleep_backoff
+from backend.article_service import ArticleService, serialized_history, downloads_active, article_key
+from backend.db import get_article_list_cache, save_article_list_cache, remove_history, serialize_article_cache
 
 articles_bp = Blueprint("articles", __name__, url_prefix="/api/articles")
 logger = logging.getLogger("backend.articles")
@@ -562,7 +563,7 @@ def _fetch_articles_page(
                         articles.append({
                             "title": t_cov,
                             "link": doc_u,
-                            "cover": info.get("cover") or cdata.get("pic", "") or cdata.get("avatar", ""),
+                            "cover": info.get("cover") or cdata.get("pic", ""),
                             "digest": info.get("digest") or "",
                             "author": info.get("author") or account_name or cdata.get("name", ""),
                             "update_time": int(cov_time or 0),
@@ -784,7 +785,7 @@ def _cache_article_key(item):
     """文章去重键，与上游聚合逻辑保持一致。"""
     if not isinstance(item, dict):
         return None
-    return item.get("id") or item.get("link") or item.get("title")
+    return article_key(item) if item.get("link") or item.get("id") or item.get("title") else None
 
 
 def _cache_slice(cache, begin, count):
@@ -1040,6 +1041,7 @@ def _refresh_article_cache(fakeid, keyword, cache, account_name, from_article_id
 
 
 @articles_bp.route("/list/<fakeid>", methods=["GET"])
+@serialize_article_cache
 def get_articles(fakeid):
     """获取指定公众号的文章列表（数据库缓存优先）"""
     begin = request.args.get("begin", 0, type=int)
@@ -1285,11 +1287,13 @@ def start_download():
     data = request.get_json() or {}
     articles = data.get("articles", [])
     account_name = data.get("account_name", "unknown")
+    if data.get("fakeid") and isinstance(articles, list):
+        articles = [dict(article, fakeid=data["fakeid"]) for article in articles]
 
     if not articles:
         return jsonify({"error": "没有选择要下载的文章"}), 400
 
-    task_id = f"batch_{int(time.time())}"
+    task_id = f"batch_{time.time_ns()}"
 
     with _download_lock:
         _clean_old_tasks_locked()
@@ -1305,7 +1309,7 @@ def start_download():
 
     thread = threading.Thread(
         target=_do_batch_download,
-        args=(task_id, articles, account_name),
+        args=(task_id, articles, account_name, data.get("skip_existing", True)),
         daemon=True,
     )
     thread.start()
@@ -1331,7 +1335,7 @@ def start_range_download():
     if start_time > end_time:
         return jsonify({"error": "开始日期不能晚于结束日期"}), 400
 
-    task_id = f"range_{int(time.time())}"
+    task_id = f"range_{time.time_ns()}"
     with _download_lock:
         _clean_old_tasks_locked()
         _download_tasks[task_id] = {
@@ -1378,7 +1382,7 @@ def collect_latest():
                 break
         account_name = account_name or "unknown"
 
-    task_id = f"collect_{int(time.time())}"
+    task_id = f"collect_{time.time_ns()}"
     with _download_lock:
         _clean_old_tasks_locked()
         _download_tasks[task_id] = {
@@ -1428,7 +1432,7 @@ def collect_all():
     if not targets:
         return jsonify({"error": "没有可采集的公众号"}), 400
 
-    task_id = f"collect_all_{int(time.time())}"
+    task_id = f"collect_all_{time.time_ns()}"
     with _download_lock:
         _clean_old_tasks_locked()
         _download_tasks[task_id] = {
@@ -1545,7 +1549,7 @@ def download_by_url():
             "original_url": raw_u,
         })
 
-    task_id = f"url_{int(time.time())}"
+    task_id = f"url_{time.time_ns()}"
 
     with _download_lock:
         _clean_old_tasks_locked()
@@ -1563,7 +1567,7 @@ def download_by_url():
 
     thread = threading.Thread(
         target=_do_batch_download,
-        args=(task_id, articles, "url_download"),
+        args=(task_id, articles, "url_download", data.get("skip_existing", True)),
         daemon=True,
     )
     thread.start()
@@ -1625,6 +1629,9 @@ def _sync_history_from_disk(history: list) -> bool:
     if not scan_dirs:
         return False
 
+    existing_keys = {article_key(item) for item in history if isinstance(item, dict)
+                     and item.get("link") and item.get("success") and item.get("path")
+                     and Path(item["path"]).exists()}
     existing_paths = {item.get("path") for item in history if isinstance(item, dict) and item.get("path")}
     changed = False
 
@@ -1701,6 +1708,11 @@ def _sync_history_from_disk(history: list) -> bool:
                             "has_markdown": has_md,
                             "has_pdf": has_pdf,
                         }
+                        if link:
+                            key = article_key(new_item)
+                            if key in existing_keys:
+                                continue
+                            existing_keys.add(key)
                         history.append(new_item)
                         existing_paths.add(art_path_str)
                         changed = True
@@ -1740,12 +1752,13 @@ def _resolve_history_path(raw_path: str, download_dir: str) -> str:
 
 
 @articles_bp.route("/history", methods=["GET"])
+@serialized_history
 def get_history():
     """获取下载历史"""
     history = load_json(DOWNLOAD_HISTORY_FILE, [])
     
     # 自动从磁盘同步丢失的历史记录
-    if _sync_history_from_disk(history):
+    if not downloads_active() and _sync_history_from_disk(history):
         save_json(DOWNLOAD_HISTORY_FILE, history)
 
     download_dir = get_settings().get("download_dir") or str(OUTPUT_DIR)
@@ -1772,6 +1785,7 @@ def get_history():
 
 
 @articles_bp.route("/history", methods=["DELETE"])
+@serialized_history
 def clear_history():
     """清空下载历史，并删除对应的本地下载文件/目录"""
     history = load_json(DOWNLOAD_HISTORY_FILE, [])
@@ -1782,7 +1796,7 @@ def clear_history():
         if not isinstance(item, dict):
             continue
 
-        # 保留微信视频号的历史记录不作处理（视频号有自己的 channels.py 清空接口）
+        # 保留旧版本混存的非公众号记录，避免误删用户文件
         if item.get("account") == "微信视频号":
             remaining_history.append(item)
             continue
@@ -1801,6 +1815,7 @@ def clear_history():
                 pass
 
     save_json(DOWNLOAD_HISTORY_FILE, remaining_history)
+    remove_history(item for item in history if isinstance(item, dict) and item.get("account") != "微信视频号")
 
     # 自动清理空出来的公众号目录
     try:
@@ -1821,6 +1836,7 @@ def clear_history():
 
 
 @articles_bp.route("/history/<int:index>", methods=["DELETE"])
+@serialized_history
 def delete_history_item(index):
     """删除单条下载历史，并删除对应下载文件夹。"""
     history = load_json(DOWNLOAD_HISTORY_FILE, [])
@@ -1847,6 +1863,7 @@ def delete_history_item(index):
 
     history.pop(index)
     save_json(DOWNLOAD_HISTORY_FILE, history)
+    remove_history([item])
 
     messages = {
         "deleted": "已删除下载文件和记录",
@@ -1857,568 +1874,116 @@ def delete_history_item(index):
     return jsonify({"message": msg, "file_status": file_status})
 
 
-def _safe_account_dirname(name: str) -> str:
-    """清理公众号目录名，移除非法路径字符及首尾点号，防止路径穿越或创建失败。"""
-    cleaned = re.sub(r'[\\/*?:"<>|]', "_", str(name or "").strip()).strip(". ")
-    return cleaned or "unknown"
+def _cancelled(task_id):
+    with _download_lock:
+        task = _download_tasks[task_id]
+        return task.get("cancel_requested") or task.get("status") == "cancelling"
 
 
-def _do_batch_download(task_id: str, articles: list, account_name: str):
-    """执行批量下载（后台线程）"""
-    from backend.downloader import download_single_article
-
-    settings = get_settings()
-    delay = settings.get("request_delay", 0.8)
-    max_retries = settings.get("max_retries", 3)
-
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
-
+def _run_manual(task_id, run):
+    """手动任务只负责展示进度、取消和生命周期。"""
     try:
-        download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
-        out_dir = download_dir / _safe_account_dirname(account_name)
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-        for i, article in enumerate(articles):
-            with _download_lock:
-                task = _download_tasks.get(task_id, {})
-                if task.get("cancel_requested") or task.get("status") == "cancelling":
-                    task["status"] = "cancelled"
-                    task["current"] = ""
-                    task["end_time"] = time.time()
-                    task["stop_reason"] = task.get("stop_reason") or "用户请求停止"
-                    save_json(DOWNLOAD_HISTORY_FILE, history)
-                    return
-
-            link = normalize_wechat_short_url(article.get("link", ""))
-            title = article.get("title", f"article_{i+1}")
-
-            with _download_lock:
-                _download_tasks[task_id]["current"] = f"正在下载第 {i+1} 篇..."
-
-            if not link:
-                print(f"[_do_batch_download] task={task_id} 跳过无链接文章: title={title!r}", flush=True)
-                with _download_lock:
-                    _download_tasks[task_id]["failed"] += 1
-                    _download_tasks[task_id]["results"].append({
-                        "title": title, "success": False, "error": "无链接"
-                    })
-                continue
-
-            success = False
-            error_msg = ""
-            result = {}
-            review_id = article.get("id") or article.get("aid") or ""
-
-            for attempt in range(1, max_retries + 1):
-                try:
-                    result = download_single_article(link, out_dir, title, review_id=review_id)
-                    if result.get("success"):
-                        success = True
-                        break
-                    error_msg = result.get("error", "未知错误")
-                except Exception as e:
-                    error_msg = f"{type(e).__name__}: {e}"
-                print(
-                    f"[_do_batch_download] task={task_id} 第 {attempt}/{max_retries} 次失败: "
-                    f"title={title!r} url={link} error={error_msg}",
-                    flush=True,
-                )
-                if attempt < max_retries:
-                    # 指数退避 + 抖动，避免失败后齐步重试形成尖峰
-                    sleep_backoff(attempt, base=1.0, cap=8.0)
-
-            if result.get("title"):
-                title = result["title"]
-
-            downloaded_path = result.get("path") if success else None
-
-            with _download_lock:
-                if success:
-                    _download_tasks[task_id]["completed"] += 1
-                    _download_tasks[task_id]["current"] = f"已完成：{title}"
-                    _download_tasks[task_id]["results"].append({
-                        "title": title, "success": True, "path": downloaded_path or str(out_dir / title)
-                    })
-                else:
-                    print(
-                        f"[_do_batch_download] task={task_id} 最终下载失败: "
-                        f"title={title!r} url={link} error={error_msg}",
-                        flush=True,
-                    )
-                    _download_tasks[task_id]["failed"] += 1
-                    _download_tasks[task_id]["current"] = f"下载失败：{title}"
-                    _download_tasks[task_id]["results"].append({
-                        "title": title, "success": False, "error": error_msg
-                    })
-
-            real_account = result.get("source")
-            if not real_account or real_account == "url_download":
-                real_account = account_name if account_name != "url_download" else "链接下载"
-            # 记录到下载历史
-            hist_entry = {
-                "title": title,
-                "link": normalize_wechat_short_url(article.get("original_url") or link),
-                "account": real_account,
-                "author": result.get("author", ""),
-                "success": success,
-                "time": time.time(),
-                "error": error_msg if not success else None,
-                "path": downloaded_path,
-                "cover_url": result.get("cover_url", ""),
-                "digest": result.get("digest", ""),
-                "publish_time": result.get("publish_time", int(time.time())),
-                "has_html": result.get("has_html", True),
-                "has_markdown": result.get("has_markdown", False),
-                "has_pdf": result.get("has_pdf", False),
-            }
-            history.append(hist_entry)
-            try:
-                from backend.db import record_history
-                record_history(hist_entry)
-            except Exception:
-                pass
-
-            if i < len(articles) - 1:
-                # 对数正态节流：均值与原实现 max(1.0, delay)+U(0.3,1.2) 的期望（约 1.75s）对齐，
-                # 只是把原本 1.3~2.2s 的窄带换成带长尾的分布；min_delay 抬住下沿，
-                # 保证没有任何一次间隔比原来的 1.3s 更密
-                sleep_throttled(max(1.0, delay) + 0.75, min_delay=1.3)
-
-        # 保存历史
-        save_json(DOWNLOAD_HISTORY_FILE, history)
-
+        service = ArticleService(get_settings(), DOWNLOAD_HISTORY_FILE, _fetch_articles_page)
+        run(service)
         with _download_lock:
             task = _download_tasks[task_id]
-            if task.get("status") == "cancelling":
+            if task.get("cancel_requested") or task["status"] == "cancelling":
                 task["status"] = "cancelled"
                 task["stop_reason"] = task.get("stop_reason") or "用户请求停止"
             else:
                 task["status"] = "completed"
-            task["current"] = ""
-            task["end_time"] = time.time()
-    except Exception as e:
-        print(f"[_do_batch_download] 异常: {e}", flush=True)
-        try:
-            save_json(DOWNLOAD_HISTORY_FILE, history)
-        except Exception as save_err:
-            print(f"[_do_batch_download] 保存历史失败: {save_err}", flush=True)
+            task.update(current="", end_time=time.time())
+    except Exception as exc:
+        logger.exception("文章采集任务失败 %s", task_id)
         with _download_lock:
-            task = _download_tasks.get(task_id, {})
-            task["status"] = "failed"
-            task["current"] = ""
-            task["stop_reason"] = str(e)
-            task["end_time"] = time.time()
+            _download_tasks[task_id].update(status="failed", current="", stop_reason=str(exc), end_time=time.time())
     finally:
         release_memory()
 
 
-def _download_article_into_task(task_id: str, article: dict, account_name: str, history: list, index: int = 0):
-    """Download one article and update task progress."""
-    from backend.downloader import download_single_article
-
-    settings = get_settings()
-    max_retries = settings.get("max_retries", 3)
-    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
-    out_dir = download_dir / _safe_account_dirname(account_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    link = normalize_wechat_short_url(article.get("link", ""))
-    title = article.get("title", f"article_{index + 1}")
-    review_id = article.get("id") or article.get("aid") or ""
-
-    with _download_lock:
-        _download_tasks[task_id]["current"] = title
-
-    if not link:
-        print(f"[_download_article_into_task] task={task_id} 跳过无链接文章: title={title!r}", flush=True)
+def _collect_manual(task_id, service, articles, account, *, fixed_total=False,
+                    count_scanned=False, skip_existing=True):
+    for index, article in enumerate(articles):
+        if _cancelled(task_id):
+            return
+        title = article.get("title") or f"article_{index + 1}"
         with _download_lock:
-            _download_tasks[task_id]["failed"] += 1
-            _download_tasks[task_id]["results"].append({
-                "title": title, "success": False, "error": "无链接"
-            })
-        return
+            task = _download_tasks[task_id]
+            task["current"] = title
+            if not fixed_total:
+                task["total"] += 1
+            if count_scanned:
+                task["scanned"] += 1
 
-    success = False
-    error_msg = ""
-    result = {}
-    for attempt in range(1, max_retries + 1):
-        try:
-            result = download_single_article(link, out_dir, title, review_id=review_id)
-            if result.get("success"):
-                success = True
-                break
-            error_msg = result.get("error", "未知错误")
-        except Exception as e:
-            error_msg = f"{type(e).__name__}: {e}"
-        print(
-            f"[_download_article_into_task] task={task_id} 第 {attempt}/{max_retries} 次失败: "
-            f"title={title!r} url={link} error={error_msg}",
-            flush=True,
+        entry = service.collect(dict(article, title=title), account, skip_existing=skip_existing)
+        result = {key: entry[key] for key in ("title", "account", "success", "path", "error", "skipped")
+                  if key in entry}
+        with _download_lock:
+            task["completed" if entry["success"] else "failed"] += 1
+            task["results"].append(result)
+        if not entry["success"]:
+            print(f"[{task_id}] 最终下载失败: {title} {entry['error']}", flush=True)
+        if not entry.get("skipped") and not _cancelled(task_id):
+            if not fixed_total or index + 1 < len(articles):
+                service.throttle()
+
+
+def _do_batch_download(task_id: str, articles: list, account_name: str, skip_existing=True):
+    def run(service):
+        _collect_manual(task_id, service, articles, account_name, fixed_total=True, skip_existing=skip_existing)
+    _run_manual(task_id, run)
+
+
+def _do_range_download(task_id, fakeid, account_name, start_time, end_time, keyword, page_size):
+    def on_page(begin, page, more):
+        dates = [a["update_time"] for a in page if a.get("update_time")]
+        with _download_lock:
+            task = _download_tasks[task_id]
+            task["scanned"] += len(page)
+            if not page:
+                task["stop_reason"] = "没有更多文章"
+            elif dates and max(dates) < start_time:
+                task["stop_reason"] = "已到达所选时间范围之前的文章"
+
+    def run(service):
+        articles = service.discover(
+            fakeid, account_name, page_size=page_size, keyword=keyword,
+            start=start_time, end=end_time, on_page=on_page, cancelled=lambda: _cancelled(task_id),
         )
-        if attempt < max_retries:
-            # 指数退避 + 抖动，避免失败后齐步重试形成尖峰
-            sleep_backoff(attempt, base=1.0, cap=8.0)
-
-    if result.get("title"):
-        title = result["title"]
-    downloaded_path = result.get("path") if success else None
-
-    with _download_lock:
-        if success:
-            _download_tasks[task_id]["completed"] += 1
-            _download_tasks[task_id]["results"].append({
-                "title": title, "account": account_name, "success": True, "path": downloaded_path or str(out_dir / title)
-            })
-        else:
-            print(
-                f"[_download_article_into_task] task={task_id} 最终下载失败: "
-                f"title={title!r} url={link} error={error_msg}",
-                flush=True,
-            )
-            _download_tasks[task_id]["failed"] += 1
-            _download_tasks[task_id]["results"].append({
-                "title": title, "account": account_name, "success": False, "error": error_msg
-            })
-
-    hist_entry = {
-        "title": title,
-        "link": link,
-        "account": account_name,
-        "success": success,
-        "time": time.time(),
-        "error": error_msg if not success else None,
-        "path": downloaded_path,
-        "cover_url": result.get("cover_url", ""),
-        "digest": result.get("digest", ""),
-        "publish_time": result.get("publish_time", int(time.time())),
-        "has_html": result.get("has_html", True),
-        "has_markdown": result.get("has_markdown", False),
-        "has_pdf": result.get("has_pdf", False),
-        "review_id": review_id,
-    }
-    history.append(hist_entry)
-    try:
-        from backend.db import record_history
-        record_history(hist_entry)
-    except Exception:
-        pass
-
-
-def _do_range_download(
-    task_id: str,
-    fakeid: str,
-    account_name: str,
-    start_time: int,
-    end_time: int,
-    keyword: str,
-    page_size: int,
-):
-    """分页拉取文章，下载时间范围内文章，遇到更早文章后停止（带存量智能跳过与风控平滑）。"""
-    settings = get_settings()
-    delay = settings.get("request_delay", 0.8)
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
-    begin = 0
-    downloaded_index = 0
-    stop = False
-
-    try:
-        while not stop:
-            with _download_lock:
-                task = _download_tasks.get(task_id, {})
-                if task.get("cancel_requested") or task.get("status") == "cancelling":
-                    task["status"] = "cancelled"
-                    task["current"] = ""
-                    task["end_time"] = time.time()
-                    task["stop_reason"] = task.get("stop_reason") or "用户请求停止"
-                    save_json(DOWNLOAD_HISTORY_FILE, history)
-                    return
-                task["current"] = f"正在获取第 {begin // page_size + 1} 页"
-
-            res = _fetch_articles_page(
-                fakeid,
-                begin,
-                page_size,
-                keyword,
-                account_name=account_name,
-                allow_cover_fallback=False,
-                wait_on_rate_limit=True,
-            )
-            articles, total_count, can_continue = res[0], res[1], res[2]
-            if not articles:
-                stop = True
-                with _download_lock:
-                    _download_tasks[task_id]["stop_reason"] = "没有更多文章"
-                break
-
-            with _download_lock:
-                _download_tasks[task_id]["scanned"] += len(articles)
-
-            out_of_range_count = 0
-            for article in articles:
-                article_time = article.get("update_time") or 0
-                if article_time > 0:
-                    if end_time and article_time > end_time:
-                        continue
-                    if start_time and article_time < start_time:
-                        out_of_range_count += 1
-                        continue
-                elif start_time or end_time:
-                    # 避免在指定具体时间范围时误下载时间未知的旧置顶/封面推文
-                    continue
-
-                link = normalize_wechat_short_url(article.get("link", ""))
-                title = article.get("title", f"article_{downloaded_index + 1}")
-
-                # 智能跳过已存在并下载成功的文章，极速节流防封控
-                is_exist = False
-                existing_path = None
-                try:
-                    from backend.db import is_article_downloaded
-                    is_exist, existing_path = is_article_downloaded(account_name, link, title)
-                except Exception:
-                    pass
-
-                if not is_exist:
-                    for h_item in history:
-                        if not isinstance(h_item, dict):
-                            continue
-                        h_link = h_item.get("link", "")
-                        h_title = h_item.get("title", "")
-                        h_path = h_item.get("path")
-                        if (h_link and h_link == link) or (h_title and h_title == title and h_item.get("account") == account_name):
-                            if h_item.get("success") and h_path and Path(h_path).exists():
-                                is_exist = True
-                                existing_path = h_path
-                                break
-
-                if is_exist:
-                    with _download_lock:
-                        task = _download_tasks.get(task_id, {})
-                        task["total"] += 1
-                        task["completed"] += 1
-                        task["current"] = f"[已存在跳过] {title}"
-                        task["results"].append({
-                            "title": title, "account": account_name, "success": True, "path": existing_path, "skipped": True
-                        })
-                    continue
-
-                with _download_lock:
-                    task = _download_tasks.get(task_id, {})
-                    if task.get("cancel_requested") or task.get("status") == "cancelling":
-                        task["status"] = "cancelled"
-                        task["current"] = ""
-                        task["end_time"] = time.time()
-                        task["stop_reason"] = task.get("stop_reason") or "用户请求停止"
-                        save_json(DOWNLOAD_HISTORY_FILE, history)
-                        return
-                    task["total"] += 1
-
-                _download_article_into_task(task_id, article, account_name, history, downloaded_index)
-                downloaded_index += 1
-                sleep_throttled(max(1.0, delay) + random.uniform(0.3, 0.8), min_delay=1.2)
-
-            # 当前页所有具备有效时间戳的文章都早于 start_time，停止后续扫描
-            valid_time_count = sum(1 for a in articles if (a.get("update_time") or 0) > 0)
-            if start_time > 0 and valid_time_count > 0 and out_of_range_count >= valid_time_count:
-                stop = True
-                with _download_lock:
-                    _download_tasks[task_id]["stop_reason"] = "已到达所选时间范围之前的文章"
-                break
-
-            begin += page_size
-            if not can_continue:
-                with _download_lock:
-                    _download_tasks[task_id]["stop_reason"] = "已扫描全部文章"
-                break
-
-        save_json(DOWNLOAD_HISTORY_FILE, history)
+        _collect_manual(task_id, service, articles, account_name)
         with _download_lock:
             task = _download_tasks[task_id]
-            if task["status"] not in ("cancelled",):
-                task["status"] = "completed"
-            task["current"] = ""
-            task["end_time"] = time.time()
-
-    except PermissionError as e:
-        save_json(DOWNLOAD_HISTORY_FILE, history)
-        with _download_lock:
-            task = _download_tasks[task_id]
-            task["status"] = "failed"
-            task["current"] = ""
-            task["stop_reason"] = str(e)
-            task["end_time"] = time.time()
-    except Exception as e:
-        save_json(DOWNLOAD_HISTORY_FILE, history)
-        with _download_lock:
-            task = _download_tasks[task_id]
-            task["status"] = "failed"
-            task["current"] = ""
-            task["stop_reason"] = str(e)
-            task["end_time"] = time.time()
-    finally:
-        release_memory()
+            task["stop_reason"] = task.get("stop_reason") or "已扫描全部文章"
+    _run_manual(task_id, run)
 
 
 def _do_collect_latest(task_id: str, targets: list, limit: int = 50, skip_existing: bool = True):
-    """一键采集后台处理函数：支持单个或全部公众号，自动跳过存量文章，深度优化风控"""
-    settings = get_settings()
-    delay = settings.get("request_delay", 0.8)
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
-
-    try:
-        for acc_idx, target in enumerate(targets):
-            fakeid = target["fakeid"]
-            account_name = target["name"]
-
+    def run(service):
+        for index, target in enumerate(targets):
+            if _cancelled(task_id):
+                return
+            name = target["name"]
             with _download_lock:
-                task = _download_tasks.get(task_id, {})
-                if task.get("cancel_requested") or task.get("status") == "cancelling":
-                    task["status"] = "cancelled"
-                    task["end_time"] = time.time()
-                    task["stop_reason"] = "用户取消采集"
-                    save_json(DOWNLOAD_HISTORY_FILE, history)
-                    return
-                task["current_account_idx"] = acc_idx + 1
-                task["current_account"] = account_name
-                task["current"] = f"正在检索【{account_name}】推文列表..."
-
-            collected_articles = []
-            begin = 0
-            page_size = min(20, max(10, limit))
-
-            while len(collected_articles) < limit:
-                with _download_lock:
-                    task = _download_tasks.get(task_id, {})
-                    if task.get("cancel_requested") or task.get("status") == "cancelling":
-                        task["status"] = "cancelled"
-                        task["end_time"] = time.time()
-                        save_json(DOWNLOAD_HISTORY_FILE, history)
+                _download_tasks[task_id].update(
+                    current_account_idx=index + 1, current_account=name, current=f"正在检索【{name}】推文列表..."
+                )
+            articles = []
+            try:
+                articles.extend(service.discover(
+                    target["fakeid"], name, page_size=min(20, max(10, limit)), limit=limit,
+                    cancelled=lambda: _cancelled(task_id),
+                ))
+            except Exception as exc:
+                logger.warning("拉取【%s】列表异常: %s", name, exc)
+                if len(targets) == 1 and not articles:
+                    raise
+            _collect_manual(task_id, service, articles, name, count_scanned=True, skip_existing=skip_existing)
+            if index + 1 < len(targets):
+                for _ in range(random.randint(10, 17)):
+                    if _cancelled(task_id):
                         return
-
-                try:
-                    articles, total_count, can_continue = _fetch_articles_page(
-                        fakeid,
-                        begin,
-                        page_size,
-                        keyword="",
-                        account_name=account_name,
-                        allow_cover_fallback=False,
-                        wait_on_rate_limit=True,
-                    )
-                except Exception as e:
-                    logger.warning(f"[_do_collect_latest] 拉取【{account_name}】列表异常: {e}")
-                    break
-
-                if not articles:
-                    break
-
-                for a in articles:
-                    if len(collected_articles) >= limit:
-                        break
-                    # 避免列表内重复（优先按 id / link 判重，两者均缺时再按 title 判重）
-                    a_id = a.get("id")
-                    a_link = a.get("link")
-                    a_title = a.get("title")
-                    is_dup = any(
-                        (a_id and ex.get("id") == a_id)
-                        or (a_link and ex.get("link") == a_link)
-                        or (not a_id and not a_link and a_title and ex.get("title") == a_title)
-                        for ex in collected_articles
-                    )
-                    if not is_dup:
-                        collected_articles.append(a)
-
-                if not can_continue:
-                    break
-                begin += page_size
-                # 微信读书列表翻页平滑间隔（0.5s ~ 0.9s）
-                time.sleep(random.uniform(0.5, 0.9))
-
-            # 遍历下载
-            for a_idx, article in enumerate(collected_articles):
-                with _download_lock:
-                    task = _download_tasks.get(task_id, {})
-                    if task.get("cancel_requested") or task.get("status") == "cancelling":
-                        task["status"] = "cancelled"
-                        task["end_time"] = time.time()
-                        save_json(DOWNLOAD_HISTORY_FILE, history)
-                        return
-                    task["scanned"] += 1
-                    task["total"] += 1
-                    task["current"] = f"【{account_name}】{article.get('title', '')}"
-
-                link = normalize_wechat_short_url(article.get("link", ""))
-                title = article.get("title", f"article_{a_idx+1}")
-
-                # 智能跳过已存在文章
-                if skip_existing:
-                    is_exist = False
-                    existing_path = None
-                    try:
-                        from backend.db import is_article_downloaded
-                        is_exist, existing_path = is_article_downloaded(account_name, link, title)
-                    except Exception:
-                        pass
-
-                    if not is_exist:
-                        for h in history:
-                            if not isinstance(h, dict):
-                                continue
-                            if (h.get("link") and h.get("link") == link) or (h.get("title") and h.get("title") == title and h.get("account") == account_name):
-                                if h.get("success") and h.get("path") and Path(h.get("path")).exists():
-                                    is_exist = True
-                                    existing_path = h.get("path")
-                                    break
-                    if is_exist:
-                        with _download_lock:
-                            task = _download_tasks.get(task_id, {})
-                            task["completed"] += 1
-                            task["current"] = f"【{account_name}】[已跳过] {title}"
-                            task["results"].append({
-                                "title": title, "account": account_name, "success": True, "path": existing_path, "skipped": True
-                            })
-                        continue
-
-                # 未下载过：执行真实下载
-                _download_article_into_task(task_id, article, account_name, history, a_idx)
-
-                # 风控优化：动态随机抖动延迟（1.2s ~ 2.2s）
-                sleep_throttled(max(1.0, delay) + random.uniform(0.3, 0.9), min_delay=1.2)
-
-            save_json(DOWNLOAD_HISTORY_FILE, history)
-
-            # 多公众号流转安全缓冲（2.0s ~ 3.5s），支持即时响应取消请求
-            if acc_idx < len(targets) - 1:
-                sleep_target = random.uniform(2.0, 3.5)
-                slept = 0.0
-                while slept < sleep_target:
-                    with _download_lock:
-                        if _download_tasks.get(task_id, {}).get("cancel_requested"):
-                            break
                     time.sleep(0.2)
-                    slept += 0.2
-
-        with _download_lock:
-            task = _download_tasks.get(task_id, {})
-            if task.get("cancel_requested") or task.get("status") in ("cancelled", "cancelling"):
-                task["status"] = "cancelled"
-                task["stop_reason"] = task.get("stop_reason") or "用户取消采集"
-                task["current"] = "任务已停止"
-            else:
-                task["status"] = "completed"
-                task["current"] = "采集已完成"
-            task["end_time"] = time.time()
-
-    except Exception as e:
-        save_json(DOWNLOAD_HISTORY_FILE, history)
-        with _download_lock:
-            task = _download_tasks.get(task_id, {})
-            task["status"] = "failed"
-            task["current"] = ""
-            task["stop_reason"] = str(e)
-            task["end_time"] = time.time()
-    finally:
-        release_memory()
+    _run_manual(task_id, run)
 
 
 @articles_bp.route("/open-folder", methods=["POST"])

@@ -180,8 +180,8 @@ const API = {
             if (accountName) params.set('name', accountName);
             return API.get(`/api/articles/list/${fakeid}?${params}`);
         },
-        download(articles, accountName) {
-            return API.post('/api/articles/download', { articles, account_name: accountName });
+        download(articles, accountName, fakeid) {
+            return API.post('/api/articles/download', { articles, account_name: accountName, fakeid });
         },
         downloadRange(payload) {
             return API.post('/api/articles/download-range', payload);

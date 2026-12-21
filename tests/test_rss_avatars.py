@@ -51,6 +51,16 @@ class RssAvatarTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.write(self.accounts, [{"nickname": "账号A", "fakeid": BIZ_A, "bookId": ID_A}])
+        subs = patch("backend.rss_scheduler.RSS_SUBSCRIPTIONS_FILE", self.root / "subs.json")
+        subs.start()
+        self.addCleanup(subs.stop)
+        cache = patch("backend.db.list_cached_articles", return_value={})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.write(self.root / "subs.json", [
+            {"fakeid": BIZ_A, "nickname": "账号A", "enabled": True},
+            {"fakeid": BIZ_B, "nickname": "账号B", "enabled": True},
+        ])
         self.write(self.history, [])
         self.write(self.articles, {})
         # No test may accidentally make a live request.

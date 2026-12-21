@@ -61,6 +61,13 @@ def isolated_rss(monkeypatch, tmp_path):
     monkeypatch.setattr(config_module, "APP_SETTINGS_FILE", settings_file)
     monkeypatch.setattr(config_module, "OUTPUT_DIR", output_dir)
 
+    from backend import db
+    monkeypatch.setenv("DB_TYPE", "sqlite")
+    monkeypatch.setenv("DB_SQLITE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "ACCOUNTS_FILE", accounts_file)
+    monkeypatch.setattr(db, "DOWNLOAD_HISTORY_FILE", history_file)
+    assert db.init_db()
     sched = RssScheduler()
     monkeypatch.setattr(rss_module, "rss_scheduler", sched)
 
@@ -309,10 +316,9 @@ class TestRssSchedulerMultiArticle:
 
         # Pre-seed only the latest article ("art_top") so page 0 has a top-hole duplicate + 2 missed articles,
         # and len(page0)=3 < count=10 with can_continue=1, plus page 1 has 2 more new articles.
-        sched._save_articles(
-            "多图文测试号",
-            [{"title": "最新篇", "link": "https://mp.weixin.qq.com/s/arttop11111111111", "update_time": 1797580300}],
-        )
+        isolated_rss.arts_file.write_text(json.dumps({"多图文测试号": [
+            {"title": "最新篇", "link": "https://mp.weixin.qq.com/s/arttop11111111111", "update_time": 1797580300},
+        ]}), encoding="utf-8")
 
         page0 = [
             {"id": "r0", "title": "最新篇", "link": "https://mp.weixin.qq.com/s/arttop11111111111", "update_time": 1797580300},
@@ -426,6 +432,8 @@ class TestRssTimeWindowScheduling:
         assert sub["scheduled_interval_minutes"] == 120
 
     def test_tick_dynamically_transitions_between_night_and_day_windows(self, isolated_rss, monkeypatch):
+        # A zero stagger fires on the first tick, and the submit stub never marks it in flight.
+        monkeypatch.setattr("backend.rss_scheduler.random.randint", lambda low, high: (low + high) // 2)
         sched = isolated_rss.scheduler
         submitted = []
         monkeypatch.setattr(sched, "submit_fetch", lambda s: submitted.append(s["fakeid"]) or True)

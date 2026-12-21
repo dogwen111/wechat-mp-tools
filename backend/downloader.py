@@ -1235,20 +1235,6 @@ def fetch_wechat_article_html(url: str, review_id: str = "") -> tuple[str, str, 
     return "", clean_orig_url, http_error or browser_error or "抓取文章失败"
 
 
-def _dir_has_downloaded_article(art_dir: Path) -> bool:
-    """判断文章目录是否已包含有效下载产物，用于重名文章目录去重。"""
-    if not art_dir.exists() or not art_dir.is_dir():
-        return False
-    return (
-        (art_dir / "metadata.json").is_file()
-        or (art_dir / "content.txt").is_file()
-        or (art_dir / "data.json").is_file()
-        or any(art_dir.glob("*.html"))
-        or any(art_dir.glob("*.md"))
-        or any(art_dir.glob("*.pdf"))
-    )
-
-
 def _wrap_article_html(title: str, body_html: str) -> str:
     return (
         '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n'
@@ -1278,7 +1264,7 @@ def _wrap_article_html(title: str, body_html: str) -> str:
     )
 
 
-def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redirect_depth: int = 0, review_id: str = "") -> dict:
+def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redirect_depth: int = 0, review_id: str = "", *, previous_dir=None, repair=False) -> dict:
     """
     下载单篇文章 (具备三级抗风控抓取能力)
 
@@ -1304,16 +1290,21 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
     save_data_json = bool(settings.get("save_data_json", True))
 
     safe_title = sanitize(title_hint) if title_hint else "article"
-    art_dir = out_dir / safe_title
 
     clean_url = clean_wechat_article_url(url)
     proxies = get_proxies_dict()
     proxy_url = proxies.get("http") if proxies else None
 
-    raw_html, final_url, fetch_error = fetch_wechat_article_html(clean_url, review_id=review_id)
+    from backend import article_content
+    from backend.article_service import article_key
+    import shutil
+
+    key = article_key({"link": url, "review_id": review_id})
+    raw_html, final_url, fetch_error = article_content.acquire(
+        key, clean_url, lambda: fetch_wechat_article_html(clean_url, review_id=review_id),
+        directory=previous_dir,
+    )
     if not raw_html:
-        if art_dir.exists():
-            shutil.rmtree(art_dir, ignore_errors=True)
         return {"success": False, "title": safe_title, "error": fetch_error or "获取页面失败", "is_permanent": False}
 
     # 检测是否为微信屏蔽、删除或出错页面（贴图画廊类型可能不含 js_content/js_article，但含有 picture_page_info_list）
@@ -1363,8 +1354,6 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             is_permanent = False
 
     if is_error:
-        if art_dir.exists():
-            shutil.rmtree(art_dir, ignore_errors=True)
         report_proxy_status(proxy_url, success=False)
         return {"success": False, "title": safe_title, "error": error_msg, "is_permanent": is_permanent}
 
@@ -1378,8 +1367,6 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         if content_is_empty and _redirect_depth < MAX_REDIRECT_DEPTH:
             original_url = unescape(share_source_match.group(1))
             original_url = clean_wechat_article_url(original_url)
-            if art_dir.exists():
-                shutil.rmtree(art_dir, ignore_errors=True)
             return download_single_article(original_url, out_dir, title_hint, _redirect_depth=_redirect_depth + 1)
 
     # 提取封面 URL、描述和发布时间
@@ -1439,17 +1426,56 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
     if page_title:
         safe_title = sanitize(page_title)
 
-    art_dir = out_dir / safe_title
-    if _dir_has_downloaded_article(art_dir):
-        counter = 1
-        while _dir_has_downloaded_article(out_dir / f"{safe_title}_{counter}"):
+    # 原子占用目录，同名不同链接即使并行下载也不能互相覆盖。
+    safe_title = safe_title.strip(". ") or "article"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    counter = 0
+    art_dir = None
+    if repair and previous_dir:
+        from backend.config import load_json
+        previous = Path(previous_dir)
+        old_meta = load_json(previous / "metadata.json", {})
+        if (previous.resolve().parent == out_dir.resolve() and old_meta.get("url") == url
+                and not (previous / "media").is_symlink()):
+            art_dir = previous
+    while art_dir is None:
+        candidate = out_dir / (f"{safe_title}_{counter}" if counter else safe_title)
+        try:
+            candidate.mkdir()
+            art_dir = candidate
+        except FileExistsError:
             counter += 1
-        art_dir = out_dir / f"{safe_title}_{counter}"
-
-    art_dir.mkdir(parents=True, exist_ok=True)
     media_dir = art_dir / "media"
     if save_images or save_videos:
         media_dir.mkdir(parents=True, exist_ok=True)
+
+    previous_media = article_content.media_index(previous_dir)
+    previous_sizes = {}
+    reused = set()
+    if previous_dir:
+        from backend.config import load_json
+        previous_sizes = load_json(Path(previous_dir) / "metadata.json", {}).get("media_sizes", {})
+
+    def save_resource(remote, target, **kwargs):
+        old = article_content.media_file(previous_dir, previous_media.get(remote))
+        if old:
+            try:
+                size = old.stat().st_size
+                if size != previous_sizes.get(previous_media[remote], size):
+                    raise ValueError("本地资源大小异常")
+                if target.name.startswith(("img_", "cover.", "video_cover_")):
+                    from PIL import Image
+                    with Image.open(old) as image:
+                        image.verify()
+                if old.parent == media_dir.resolve():
+                    reused.add(old.name)
+                    return old.name
+                dest = target.with_suffix(old.suffix)
+                shutil.copyfile(old, dest)
+                return dest.name
+            except (OSError, ValueError, SyntaxError, ImportError):
+                pass
+        return download_resource(remote, target, **kwargs)
 
     # 提取正文区域
     content_html = extract_article_content(raw_html)
@@ -1487,7 +1513,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
             image_stats["expected"] += 1
             cover_ext = get_ext(cover_url) or "jpg"
             cover_filename = f"cover.{cover_ext}"
-            real_cover = download_resource(
+            real_cover = save_resource(
                 cover_url,
                 media_dir / cover_filename,
                 timeout=IMAGE_TIMEOUT,
@@ -1515,7 +1541,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
 
         def _fetch(item):
             index, img_url = item
-            real = download_resource(
+            real = save_resource(
                 img_url,
                 media_dir / f"img_{index:03d}.{get_ext(img_url)}",
                 timeout=IMAGE_TIMEOUT,
@@ -1534,7 +1560,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                         image_stats["failed"] += 1
                         continue
                     reason = _judge_saved_image(media_dir / real_img, kept_images)
-                    if reason:
+                    if reason and real_img not in reused:
                         try:
                             (media_dir / real_img).unlink()
                         except OSError:
@@ -1548,6 +1574,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                     image_stats["saved"] += 1
 
     # 下载视频
+    videos_failed = 0
     if save_videos:
         video_items = []
         used_video_urls = set()
@@ -1566,12 +1593,54 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                     video_items.append({"vid": "", "iframe": "", "src": "", "cover": "", "url": vid_url})
                     used_video_urls.add(vid_url)
 
+        from bs4 import BeautifulSoup
+        from backend.article_content import allowed
+        media_body = BeautifulSoup(filtered_html, "html.parser")
+        audio_urls = set()
+        for node in media_body.select("audio, video, audio source, video source, mpvoice"):
+            remote = normalize_url(node.get("data-src") or node.get("src") or "")
+            if node.name == "mpvoice" and node.get("voice_encode_fileid"):
+                remote = "https://mp.weixin.qq.com/mp/voice?voice_id=" + quote(node["voice_encode_fileid"], safe="")
+                node.name = "audio"
+                node.attrs = {"controls": "", "src": remote}
+            if not remote or not allowed(remote):
+                continue
+            if node.name == "video" or node.find_parent("video"):
+                if not any(v["url"] == remote for v in video_items):
+                    video_items.append({"url": remote})
+            else:
+                audio_urls.add(remote)
+        if audio_urls and "mpvoice" in filtered_html:
+            filtered_html = str(media_body)
+        for i, remote in enumerate(sorted(audio_urls), 1):
+            audio = save_resource(remote, media_dir / f"audio_{i}.mp3")
+            if audio:
+                url_map[remote] = f"media/{audio}"
+            else:
+                videos_failed += 1
+
+        refreshed_videos = None
         for i, video in enumerate(video_items, 1):
             vid_url = video["url"]
             ext = get_ext(vid_url) or "mp4"
             ext = get_video_ext(vid_url) if ext == "jpg" else ext
             fname = f"video_{i}.{ext}"
-            real_video = download_resource(vid_url, media_dir / fname)
+            real_video = save_resource(vid_url, media_dir / fname)
+            if not real_video and "mpvideo.qpic.cn/" in vid_url and article_content.present(key):
+                # Signed playback URLs can expire independently of the article.
+                if refreshed_videos is None:
+                    fresh, _, _ = article_content.acquire(
+                        key, clean_url, lambda: fetch_wechat_article_html(clean_url, review_id=review_id),
+                        refresh=True)
+                    refreshed_videos = _extract_video_urls(fresh or "")
+                replacement = next((u for u in refreshed_videos
+                                    if urlparse(u).path == urlparse(vid_url).path and u != vid_url), "")
+                if replacement:
+                    real_video = save_resource(replacement, media_dir / fname)
+                    if real_video:
+                        url_map[replacement] = f"media/{real_video}"
+            if not real_video:
+                videos_failed += 1
             if real_video:
                 fname = real_video
                 url_map[vid_url] = f"media/{fname}"
@@ -1581,7 +1650,7 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
                 if save_images and video.get("cover"):
                     cover_ext = get_ext(video["cover"])
                     cover_name = f"video_cover_{i}.{cover_ext}"
-                    real_cover = download_resource(video["cover"], media_dir / cover_name)
+                    real_cover = save_resource(video["cover"], media_dir / cover_name)
                     if real_cover:
                         poster_attr = f' poster="media/{real_cover}"'
                         url_map[video["cover"]] = f"media/{real_cover}"
@@ -1727,6 +1796,12 @@ def download_single_article(url: str, out_dir: Path, title_hint: str = "", _redi
         "source": source,
         "author": author,
         "images": image_stats,
+        "media_map": {k: v for k, v in url_map.items() if isinstance(v, str)},
+        "media_sizes": {v: (art_dir / v).stat().st_size for v in url_map.values()
+                        if isinstance(v, str) and (art_dir / v).is_file()},
+        "requested_images": save_images,
+        "requested_videos": save_videos,
+        "videos_failed": videos_failed,
         "resources_count": len(url_map),
         "videos_count": len(video_iframes),
         "leftover_urls": len(find_mmbiz_urls(localized)),

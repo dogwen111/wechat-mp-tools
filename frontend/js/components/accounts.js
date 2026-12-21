@@ -351,7 +351,7 @@ const AccountsPage = {
                     <div class="switch-group" style="margin-bottom: var(--spacing-md);">
                         <div class="switch-label">
                             <span class="label-title">自动订阅抓取</span>
-                            <span class="label-desc">开启后系统后台随机间隔抓取该公众号最新文章</span>
+                            <span class="label-desc">开启后该公众号进入 RSS，后台定时采集最新文章。关闭后保留本地数据，订阅源不再显示该号文章。</span>
                         </div>
                         <label class="switch">
                             <input type="checkbox" id="rss-enable-checkbox" ${isSubscribed ? 'checked' : ''}>

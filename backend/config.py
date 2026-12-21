@@ -69,6 +69,7 @@ DEFAULT_SETTINGS = {
     "rss_upload_url": "",
     # RSS 输出：单次条数上限（0 = 不限制，保持桌面版原有行为）、缓存秒数、
     # 访问令牌（留空不鉴权）、对外地址
+    "rss_include_cached": True,
     "rss_max_items": 0,
     "rss_cache_ttl": 300,
     "rss_token": "",

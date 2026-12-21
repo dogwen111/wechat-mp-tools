@@ -17,7 +17,8 @@ import re
 import requests
 from pathlib import Path
 
-from backend.config import DATA_DIR, load_json, save_json, normalize_wechat_url
+from backend.article_service import ArticleService, article_key, history_lock
+from backend.config import DATA_DIR, load_json, save_json
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +53,7 @@ class RssScheduler:
         self._thread = None
         self._stop_event = threading.Event()
         self._lock = threading.Lock()          # 保护 rss_subscriptions.json
-        self._articles_lock = threading.Lock() # 保护 rss_articles.json
-        self._history_lock = threading.Lock()  # 保护 DOWNLOAD_HISTORY_FILE 读改写
+        self._upload_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=MAX_FETCH_WORKERS, thread_name_prefix="rss-fetch")
         self._fetching: set[str] = set()       # 正在抓取中的 fakeid，防重复提交
         self._fetching_lock = threading.Lock() # 保护 _fetching 集合
@@ -135,6 +135,8 @@ class RssScheduler:
                     sub["interval_minutes"] = interval_minutes
                     sub["schedule_enabled"] = new_sched_enabled
                     sub["interval_schedules"] = new_schedules
+                    if not sub.get("enabled"):
+                        sub["enabled_at"] = time.time()
                     sub["enabled"] = True
                     if (
                         old_interval != interval_minutes
@@ -157,6 +159,7 @@ class RssScheduler:
                     else []
                 ),
                 "enabled": True,
+                "enabled_at": time.time(),
                 "last_fetch_time": 0,
                 "last_fetch_count": 0,
                 "last_error": None,
@@ -228,15 +231,11 @@ class RssScheduler:
     # ── 文章存储 ──────────────────────────────────────────
 
     def get_articles(self, nickname: str) -> list:
-        with self._articles_lock:
-            all_articles = load_json(RSS_ARTICLES_FILE, {})
-            return all_articles.get(nickname, [])
+        from backend.config import DOWNLOAD_HISTORY_FILE
+        from backend.rss_feed import collect_items
 
-    def _save_articles(self, nickname: str, articles: list):
-        with self._articles_lock:
-            all_articles = load_json(RSS_ARTICLES_FILE, {})
-            all_articles[nickname] = articles[:MAX_ARTICLES_PER_ACCOUNT]
-            save_json(RSS_ARTICLES_FILE, all_articles)
+        items = collect_items(nickname, history_file=DOWNLOAD_HISTORY_FILE, legacy_file=RSS_ARTICLES_FILE)
+        return [dict(item, update_time=item["published"]) for item in items[:MAX_ARTICLES_PER_ACCOUNT]]
 
     # ── 新文章上传 ────────────────────────────────────────
 
@@ -278,7 +277,7 @@ class RssScheduler:
     def _article_upload_key(self, article: dict) -> str:
         url = article.get("url") or article.get("link")
         if url:
-            return normalize_wechat_url(url)
+            return article_key(article)
         return json.dumps(article, ensure_ascii=False, sort_keys=True)
 
     def _dedupe_upload_articles(self, articles: list, encode_content: bool = True) -> list:
@@ -638,33 +637,40 @@ class RssScheduler:
             revived += 1
         return revived
 
-    def force_upload_all(self, nickname: str) -> dict:
-        """强制上传该公众号所有待上传的文章（含此前被隔离的，同步）"""
-        from backend.config import load_json as _load_json, save_json as _save_json, DOWNLOAD_HISTORY_FILE
+    def _upload_history(self, trigger, account=None, revive=False):
+        """上传期间允许采集继续写入，仅合并本次改变的上传状态。"""
+        from backend.config import DOWNLOAD_HISTORY_FILE
 
-        with self._history_lock:
-            history = _load_json(DOWNLOAD_HISTORY_FILE, [])
-            revived = self._revive_quarantined(history, nickname)
+        fields = ("uploaded", "upload_time", "upload_error", "upload_quarantined", "upload_attempts")
+
+        def state(item):
+            return {key: item[key] for key in fields if key in item}
+
+        with self._upload_lock:
+            history = load_json(DOWNLOAD_HISTORY_FILE, [])
+            before = {id(item): state(item) for item in history if isinstance(item, dict)}
+            revived = self._revive_quarantined(history, account) if revive else 0
+            result = self._run_upload(history, trigger=trigger, account=account)
             if revived:
-                logger.info("RSS 强制上传[%s]: 解除隔离 %d 篇，重新尝试上传", nickname, revived)
-            result = self._run_upload(history, trigger="manual", account=nickname)
-            _save_json(DOWNLOAD_HISTORY_FILE, history)
-        if revived:
-            result["revived"] = revived
-        return result
+                result["revived"] = revived
+            changes = {
+                (article_key(item), item.get("time")): state(item) for item in history
+                if isinstance(item, dict) and state(item) != before[id(item)]
+            }
+            with history_lock:
+                current = load_json(DOWNLOAD_HISTORY_FILE, [])
+                if changes:
+                    for item in current:
+                        if isinstance(item, dict):
+                            item.update(changes.get((article_key(item), item.get("time")), {}))
+                    save_json(DOWNLOAD_HISTORY_FILE, current)
+            return result, current
+
+    def force_upload_all(self, nickname: str) -> dict:
+        return self._upload_history("manual", nickname, revive=True)[0]
 
     def upload_all_pending(self, trigger: str = "sweep") -> dict:
-        """全局兜底上传：扫描所有账号(account=None)的待传文章并上传。
-
-        捞回那些 account 不属于当前启用订阅、因而永远不会被按账号触发上传的文章。
-        """
-        from backend.config import load_json as _load_json, save_json as _save_json, DOWNLOAD_HISTORY_FILE
-
-        with self._history_lock:
-            history = _load_json(DOWNLOAD_HISTORY_FILE, [])
-            result = self._run_upload(history, trigger=trigger, account=None)
-            _save_json(DOWNLOAD_HISTORY_FILE, history)
-        return result
+        return self._upload_history(trigger)[0]
 
     def _global_upload_sweep(self):
         """周期性兜底上传（仅在上传开启且处于抓取窗口内时执行）"""
@@ -706,268 +712,44 @@ class RssScheduler:
                 except Exception:
                     pass
 
-    @staticmethod
-    def _is_short_wechat_url(norm_link: str) -> bool:
-        return bool(norm_link and norm_link.startswith("https://mp.weixin.qq.com/s/") and "?" not in norm_link)
-
     def _fetch_for_account(self, sub: dict):
-        """为单个订阅抓取最新文章并执行离线下载（由线程池调度）"""
+        """调度订阅的增量采集，下载、重试和持久化均由公共服务负责。"""
         from backend.articles import _fetch_articles_page
-        from backend.downloader import download_single_article
-        from backend.request_profile import sleep_throttled
-        from backend.config import load_json, save_json, DOWNLOAD_HISTORY_FILE, OUTPUT_DIR, get_settings
-        import random
+        from backend.config import DOWNLOAD_HISTORY_FILE, get_settings
 
         fakeid = sub["fakeid"]
         nickname = sub["nickname"]
-
         last_error = None
         list_fetch_failed = False
         new_count = 0
         total_articles = sub.get("total_articles", 0)
         upload_result = None
-
-        # 错峰延时：随机等待 3 到 8 秒，分散高并发请求，避免触发微信风控
         time.sleep(random.uniform(3.0, 8.0))
 
         try:
-            existing = self.get_articles(nickname)
-            existing_links = {normalize_wechat_url(a.get("link")) for a in existing if a.get("link")}
+            service = ArticleService(get_settings(), DOWNLOAD_HISTORY_FILE, _fetch_articles_page,
+                                     legacy_file=RSS_ARTICLES_FILE)
+            new_articles = service.discover_subscription(sub)
+            for i, article in enumerate(reversed(new_articles)):
+                result = service.collect(article, nickname)
+                if result["success"] and not result.get("skipped"):
+                    new_count += 1
+                if not result.get("skipped") and i + 1 < len(new_articles):
+                    service.throttle()
+        except Exception as exc:
+            list_fetch_failed = True
+            last_error = "登录已过期" if isinstance(exc, PermissionError) else str(exc)
+            logger.warning("RSS 抓取失败 [%s]: %s", nickname, last_error)
 
-            # 加载历史记录，用于归一化链接去重；旧长链接历史仍保留 (账号, 标题) 兜底去重，
-            # 新版标准短链接以归一化链接为准，避免同一天同标题的不同文章被误判为重复
-            history = load_json(DOWNLOAD_HISTORY_FILE, [])
-            history_links = set()
-            history_titles = set()
-            history_legacy_titles = set()
-            for item in history:
-                if not isinstance(item, dict) or not item.get("success"):
-                    continue
-                h_link = normalize_wechat_url(item.get("link")) if item.get("link") else ""
-                h_acc = item.get("account")
-                h_title = item.get("title")
-                if h_link:
-                    history_links.add(h_link)
-                if h_acc and h_title:
-                    history_titles.add((h_acc, h_title))
-                    if not self._is_short_wechat_url(h_link):
-                        history_legacy_titles.add((h_acc, h_title))
-
-            new_articles = []
-            begin = 0
-            count = 10
-            max_pages = 5 # 限制最大翻页数，防死循环
-
-            try:
-                for page_idx in range(max_pages):
-                    res = _fetch_articles_page(
-                        fakeid,
-                        begin=begin,
-                        count=count,
-                        account_name=nickname,
-                        allow_cover_fallback=False,
-                        wait_on_rate_limit=True,
-                    )
-                    page_articles, _total, can_continue = res[0], res[1], res[2]
-                    if not page_articles:
-                        break
-
-                    dup_count = 0
-                    last_is_dup = False
-                    for art in page_articles:
-                        link = art.get("link", "")
-                        title = art.get("title", "")
-                        norm_link = normalize_wechat_url(link)
-
-                        if norm_link and (norm_link in existing_links or norm_link in history_links):
-                            is_duplicate = True
-                        elif not self._is_short_wechat_url(norm_link):
-                            is_duplicate = bool(title and (nickname, title) in history_titles)
-                        else:
-                            is_duplicate = bool(title and (nickname, title) in history_legacy_titles)
-
-                        last_is_dup = is_duplicate
-                        if is_duplicate:
-                            dup_count += 1
-                        else:
-                            new_articles.append(art)
-                            if norm_link:
-                                existing_links.add(norm_link)
-                            if title and not self._is_short_wechat_url(norm_link):
-                                history_titles.add((nickname, title))
-
-                    # 仅当上游无更多、或本页末尾已是已抓文章、或本页已有 >=2 篇已抓文章时停止翻页；
-                    # 不因 len(page_articles) < count 而提前结束（WeRead 推送按次计页且单日多篇很常见）
-                    if not can_continue or (dup_count > 0 and (last_is_dup or dup_count >= 2)):
-                        break
-
-                    begin += count
-                    # 翻页间稍作延时，避免被微信风控
-                    time.sleep(random.uniform(2.0, 4.5))
-
-                if new_articles:
-                    # 准备下载目录
-                    settings = get_settings()
-                    download_dir = Path(settings.get("download_dir") or str(OUTPUT_DIR))
-                    out_dir = download_dir / nickname
-                    out_dir.mkdir(parents=True, exist_ok=True)
-
-                    delay = settings.get("request_delay", 0.8)
-                    max_retries = settings.get("max_retries", 3)
-
-                    # 按时间升序排序（最旧的新文章先下载，保证顺序正确）
-                    for i, art in enumerate(reversed(new_articles)):
-                        link = art.get("link", "")
-                        title = art.get("title", "")
-                        if not link:
-                            continue
-
-                        norm_link = normalize_wechat_url(link)
-                        review_id = art.get("id") or ""
-
-                        # 尝试下载
-                        success = False
-                        downloaded_path = None
-                        error_msg = ""
-                        result = {}
-
-                        for attempt in range(1, max_retries + 1):
-                            try:
-                                result = download_single_article(link, out_dir, title, review_id=review_id)
-                                if result.get("success"):
-                                    success = True
-                                    downloaded_path = result.get("path")
-                                    break
-                                error_msg = result.get("error", "未知错误")
-                            except Exception as e:
-                                error_msg = str(e)
-                            time.sleep(1)
-
-                        # 寻找历史记录中是否已存在该链接或标题
-                        existing_history_item = None
-                        for item in history:
-                            if isinstance(item, dict):
-                                item_link = normalize_wechat_url(item.get("link", ""))
-                                same_link = bool(norm_link and item_link == norm_link)
-                                same_legacy_title = (
-                                    not self._is_short_wechat_url(norm_link)
-                                    or not self._is_short_wechat_url(item_link)
-                                ) and bool(title and item.get("account") == nickname and item.get("title") == title)
-                                if same_link or same_legacy_title:
-                                    existing_history_item = item
-                                    break
-
-                        is_permanent = result.get("is_permanent", False) if isinstance(result, dict) else False
-
-                        if existing_history_item:
-                            # 只有当新结果成功，或者之前也是失败时，才更新（避免用失败覆盖成功）
-                            if success or not existing_history_item.get("success"):
-                                existing_history_item["success"] = success
-                                existing_history_item["time"] = time.time()
-                                existing_history_item["error"] = error_msg if not success else None
-                                existing_history_item["path"] = downloaded_path
-                                existing_history_item["account"] = nickname
-                                if result.get("cover_url"):
-                                    existing_history_item["cover_url"] = result.get("cover_url")
-                                if result.get("digest"):
-                                    existing_history_item["digest"] = result.get("digest")
-                                if result.get("publish_time"):
-                                    existing_history_item["publish_time"] = result["publish_time"]
-                                if "has_html" in result:
-                                    existing_history_item["has_html"] = bool(result["has_html"])
-                                if "has_markdown" in result:
-                                    existing_history_item["has_markdown"] = bool(result["has_markdown"])
-                                if "has_pdf" in result:
-                                    existing_history_item["has_pdf"] = bool(result["has_pdf"])
-                        else:
-                            existing_history_item = {
-                                "title": result.get("title") or title,
-                                "link": link,
-                                "account": nickname,
-                                "success": success,
-                                "time": time.time(),
-                                "error": error_msg if not success else None,
-                                "path": downloaded_path,
-                                "cover_url": result.get("cover_url") or art.get("cover", ""),
-                                "digest": result.get("digest") or art.get("digest", ""),
-                                "publish_time": result.get("publish_time") or art.get("update_time", int(time.time())),
-                                "has_html": result.get("has_html", True),
-                                "has_markdown": result.get("has_markdown", False),
-                                "has_pdf": result.get("has_pdf", False),
-                            }
-                            history.append(existing_history_item)
-                            if norm_link:
-                                history_links.add(norm_link)
-                            if title and not self._is_short_wechat_url(norm_link):
-                                history_titles.add((nickname, title))
-
-                        # 仅在下载成功，或该失败是永久性失败（如作者已删除/内容被屏蔽）时，才加入到订阅缓存列表中（防止重复重试）
-                        if success or is_permanent:
-                            rss_item = {
-                                "title": result.get("title") or title,
-                                "link": link,
-                                "cover": result.get("cover_url") or art.get("cover", ""),
-                                "digest": result.get("digest") or art.get("digest", ""),
-                                "author": nickname,
-                                "update_time": result.get("publish_time") or art.get("update_time", int(time.time())),
-                                "path": downloaded_path or "",
-                            }
-                            existing.insert(0, rss_item)
-                            new_count += 1
-
-                        # 避免抓取频率过快，加入长尾随机抖动延迟
-                        if i < len(new_articles) - 1:
-                            sleep_throttled(max(1.0, delay) + 0.5, min_delay=1.0)
-
-            except PermissionError as e:
-                list_fetch_failed = True
-                last_error = "登录已过期"
-                logger.warning("RSS 抓取跳过 [%s]: 登录已过期", nickname)
-            except Exception as e:
-                list_fetch_failed = True
-                last_error = str(e)
-                logger.warning("RSS 抓取失败 [%s]: %s", nickname, e)
-
-            # 截断保留上限
-            existing = existing[:MAX_ARTICLES_PER_ACCOUNT]
-            self._save_articles(nickname, existing)
-            
-            # ── 提交阶段：加锁合并 + 上传 + 保存 ──
-            _upload_fields = {"uploaded", "upload_time", "upload_error", "upload_quarantined", "upload_attempts"}
-            with self._history_lock:
-                # 重新读取磁盘版本，合并其他线程的并发修改
-                disk_history = load_json(DOWNLOAD_HISTORY_FILE, [])
-                disk_by_link = {
-                    it["link"]: it for it in disk_history
-                    if isinstance(it, dict) and it.get("link")
-                }
-                # 将本线程下载阶段的修改合并到磁盘版本中
-                for item in history:
-                    if not isinstance(item, dict) or not item.get("link"):
-                        continue
-                    link = item["link"]
-                    if link in disk_by_link:
-                        disk_item = disk_by_link[link]
-                        # 取本线程的下载字段，保留磁盘上的上传状态（可能被其他线程更新）
-                        for key, value in item.items():
-                            if key not in _upload_fields:
-                                disk_item[key] = value
-                    else:
-                        disk_history.append(item)
-                history = disk_history
-
-                total_articles = sum(
-                    1 for item in history
-                    if isinstance(item, dict) and item.get("account") == nickname and item.get("success")
-                )
-                # 以下载历史为准上传（本轮新文章 + 历史中所有未上传/未隔离的文章会一并重试）
-                upload_result = self._run_upload(history, trigger="auto", account=nickname)
-                save_json(DOWNLOAD_HISTORY_FILE, history)
-
-        except Exception as outer_e:
-            if not last_error:
-                last_error = str(outer_e)
-            logger.warning("RSS 抓取失败 [%s]: %s", nickname, outer_e)
+        try:
+            upload_result, history = self._upload_history("auto", nickname)
+            total_articles = sum(
+                1 for item in history
+                if isinstance(item, dict) and item.get("account") == nickname and item.get("success")
+            )
+        except Exception as exc:
+            last_error = last_error or str(exc)
+            logger.warning("RSS 上传失败 [%s]: %s", nickname, exc)
 
         # 写入状态更新
         with self._lock:

@@ -777,7 +777,7 @@ const ArticlesPage = {
 
     async downloadArticles(articles) {
         try {
-            const data = await API.articles.download(articles, this.currentName);
+            const data = await API.articles.download(articles, this.currentName, this.currentFakeid);
             this.startTask(data);
         } catch (err) {
             // error shown by API

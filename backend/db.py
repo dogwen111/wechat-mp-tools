@@ -7,6 +7,8 @@ import os
 import json
 import time
 import sqlite3
+import threading
+from functools import wraps
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -272,6 +274,53 @@ def _sync_from_json(conn, driver):
         logger.debug(f"[DB] JSON 存量迁移至数据库跳过或异常: {e}")
 
 
+# 同一账号的手动翻页、增量刷新与 RSS 合并必须串行，避免旧快照覆盖新记录。
+_cache_locks = [threading.RLock() for _ in range(64)]
+article_cache_updated_ns = 0
+
+
+def serialize_article_cache(func):
+    @wraps(func)
+    def run(fakeid, *args, **kwargs):
+        with _cache_locks[hash(fakeid) % len(_cache_locks)]:
+            return func(fakeid, *args, **kwargs)
+    return run
+
+
+def list_cached_articles(fakeids):
+    """批量读取订阅账号的全部列表（含搜索缓存），同一账号的主列表优先。"""
+    ids = sorted(set(fakeids))
+    if not ids:
+        return {}
+    conn = None
+    result = {}
+    try:
+        conn, driver = get_connection()
+        cur = conn.cursor()
+        placeholder = "%s" if driver == "mysql" else "?"
+        for offset in range(0, len(ids), 400):
+            batch = ids[offset:offset + 400]
+            params = ", ".join([placeholder] * len(batch))
+            cur.execute(
+                f"SELECT fakeid, articles_json FROM article_list_cache WHERE fakeid IN ({params}) "
+                "ORDER BY fakeid, CASE WHEN keyword = '' THEN 0 ELSE 1 END, updated_at DESC",
+                batch,
+            )
+            for row in cur.fetchall():
+                try:
+                    items = json.loads(row["articles_json"])
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(items, list):
+                    result.setdefault(row["fakeid"], []).extend(a for a in items if isinstance(a, dict))
+    except Exception as exc:
+        logger.warning("读取 RSS 文章列表缓存失败: %s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+    return result
+
+
 def get_article_list_cache(fakeid: str, keyword: str = "") -> Optional[Dict[str, Any]]:
     """读取指定 fakeid+keyword 的文章列表缓存；任何异常均返回 None。"""
     if not fakeid:
@@ -331,6 +380,7 @@ def _format_db_timestamp(value: str, driver: str) -> str:
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+@serialize_article_cache
 def save_article_list_cache(
     fakeid: str,
     keyword: str,
@@ -379,6 +429,8 @@ def save_article_list_cache(
             params,
         )
         conn.commit()
+        global article_cache_updated_ns
+        article_cache_updated_ns = time.time_ns()
         return True
     except Exception as e:
         logger.debug(f"[DB] 写入文章列表缓存失败: {e}")
@@ -439,64 +491,41 @@ def migrate_article_cache_json() -> int:
     return migrated
 
 
-def is_article_downloaded(account_name: str, link: str, title: str) -> Tuple[bool, Optional[str]]:
-    """查询指定文章是否已在数据库/本地下载成功"""
-    if not link and not (title and account_name):
-        return False, None
+def _remove_history_links(cur, driver, links):
+    # MySQL 默认排序规则忽略大小写，公众号短链区分大小写。
+    condition = "BINARY link = %s" if driver == "mysql" else "link = ?"
+    cur.executemany(f"DELETE FROM download_history WHERE {condition}", [(link,) for link in links])
 
+
+def remove_history(entries):
+    links = {row.get(key) for row in entries if isinstance(row, dict)
+             for key in ("link", "original_url") if row.get(key)}
+    if not links:
+        return
+    conn = None
     try:
         conn, driver = get_connection()
-        cur = conn.cursor()
-        placeholder = "%s" if driver == "mysql" else "?"
-        conditions = []
-        params = []
-        if link:
-            conditions.append(f"link = {placeholder}")
-            params.append(link)
-        if title and account_name:
-            conditions.append(f"(title = {placeholder} AND account = {placeholder})")
-            params.extend([title, account_name])
-
-        where_clause = " OR ".join(conditions)
-        cur.execute(
-            f"SELECT path FROM download_history WHERE ({where_clause}) AND success = 1 ORDER BY id DESC LIMIT 1",
-            params
-        )
-        row = cur.fetchone()
-        conn.close()
-        if row:
-            path_val = row["path"] if isinstance(row, dict) or driver == "mysql" else row[0]
-            if path_val and Path(path_val).exists():
-                return True, path_val
-    except Exception as e:
-        logger.debug(f"[DB] 查询已下载状态异常: {e}")
-
-    # 回落至 JSON 历史记录双重校验
-    history = load_json(DOWNLOAD_HISTORY_FILE, [])
-    for h in history:
-        if not isinstance(h, dict):
-            continue
-        h_link = h.get("link", "")
-        h_title = h.get("title", "")
-        h_path = h.get("path")
-        is_match = False
-        if link and h_link and h_link == link:
-            is_match = True
-        elif title and account_name and h_title == title and h.get("account") == account_name:
-            is_match = True
-
-        if is_match and h.get("success") and h_path and Path(h_path).exists():
-            return True, h_path
-
-    return False, None
+        _remove_history_links(conn.cursor(), driver, links)
+        conn.commit()
+    except Exception as exc:
+        logger.warning("删除数据库历史记录异常: %s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def record_history(entry: Dict[str, Any]):
-    """记录单条下载历史（同步写入数据库与 JSON，保障绝对向下兼容）"""
+    """按规范链接替换 SQL 镜像，主记录由文章服务写入 JSON。"""
+    conn = None
     try:
         conn, driver = get_connection()
         cur = conn.cursor()
         placeholder = "%s" if driver == "mysql" else "?"
+        if driver == "mysql":
+            conn.begin()
+        links = {entry[k] for k in ("link", "original_url") if entry.get(k)}
+        if links:
+            _remove_history_links(cur, driver, links)
         cur.execute(
             f"INSERT INTO download_history (title, account, link, path, success, time, error, cover_url, digest, publish_time, has_markdown, has_pdf, review_id) "
             f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
@@ -517,9 +546,11 @@ def record_history(entry: Dict[str, Any]):
             )
         )
         conn.commit()
-        conn.close()
     except Exception as e:
-        logger.debug(f"[DB] 写入历史记录异常: {e}")
+        logger.warning("写入历史记录异常: %s", e)
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def test_db_connection(cfg: Dict[str, Any]) -> Tuple[bool, str]:

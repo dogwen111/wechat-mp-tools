@@ -3,13 +3,11 @@
 替代 backend/articles.py 里原来的 get_rss 内联实现。改动动机与效果见
 deploy/rss/README.md，核心是四点：
 
-1. rss_articles.json 每次请求只读一次并建索引。原实现按订阅数循环调用
-   rss_scheduler.get_articles()，每个账号都把整个文件重新解析一遍（N 次全量
-   JSON 解析），订阅越多越慢。
+1. 按启用的订阅合并列表缓存、下载历史和旧 rss_articles.json。
 2. 单次输出有上限（limit / offset），按发布时间倒序。原实现把全部历史 + 全部
    订阅文章一次性塞进一个 feed，账号多了会生成几 MB 的 XML。
 3. 进程内结果缓存 + ETag + 304。原实现每次轮询都要重新读文件、重新读
-   content.txt、重新拼字符串。
+   订阅信息、重新拼字符串。
 4. 反向代理下用 X-Forwarded-* 或显式 rss_base_url 生成链接。原实现用
    request.host_url，容器/反代后面会生成 http://内网地址 的订阅链接。
 """
@@ -31,6 +29,8 @@ from urllib.parse import quote, urlencode
 
 from flask import Response
 
+from backend import db
+from backend.article_service import article_keys
 from backend.avatar_cache import article_avatar, avatar_account_ids, cache_avatar
 from backend.config import (
     ACCOUNTS_FILE,
@@ -58,9 +58,10 @@ _cache_lock = threading.Lock()
 
 
 def _file_mtimes() -> tuple:
-    """文章与公众号元数据三个文件的修改时间，作为缓存失效依据。"""
-    out = []
-    for path in (DOWNLOAD_HISTORY_FILE, RSS_ARTICLES_FILE, ACCOUNTS_FILE):
+    """订阅、列表缓存和历史记录变更均会使渲染缓存失效。"""
+    from backend.rss_scheduler import RSS_SUBSCRIPTIONS_FILE
+    out = [db.article_cache_updated_ns]
+    for path in (DOWNLOAD_HISTORY_FILE, RSS_ARTICLES_FILE, ACCOUNTS_FILE, RSS_SUBSCRIPTIONS_FILE):
         try:
             out.append(path.stat().st_mtime_ns)
         except OSError:
@@ -69,7 +70,7 @@ def _file_mtimes() -> tuple:
 
 
 def get_account_avatar(account: str, items: list | None = None,
-                       from_article: bool = True) -> str:
+                       from_article: bool = True, *, allow_fetch=True) -> str:
     """仅使用能确认归属的头像；昵称有歧义时省略头像。"""
     accounts = load_json(ACCOUNTS_FILE, [])
     matches = [item for item in (accounts if isinstance(accounts, list) else [])
@@ -104,25 +105,14 @@ def get_account_avatar(account: str, items: list | None = None,
             avatar = str(metadata.get("round_head_img") or "").strip()
             if avatar.startswith(("https://", "http://")):
                 return avatar
+    if not allow_fetch:
+        return ""
     for item in candidates:
         if item.get("link"):
             avatar = article_avatar(item["link"], account_id)
             if avatar:
                 return avatar
     return ""
-
-
-def _load_all_articles() -> dict:
-    """一次性读出 {公众号: [文章...]}，不按账号重复解析。"""
-    data = load_json(RSS_ARTICLES_FILE, {})
-    if not isinstance(data, dict):
-        return {}
-    return {k: v for k, v in data.items() if isinstance(v, list)}
-
-
-def _load_history() -> list:
-    data = load_json(DOWNLOAD_HISTORY_FILE, [])
-    return data if isinstance(data, list) else []
 
 
 def _to_float(value, default: float = 0.0) -> float:
@@ -154,13 +144,6 @@ def _cfg_int(settings: dict, key: str, env: str, default: int) -> int:
 
 def _cfg_bool(settings: dict, key: str, env: str, default: bool) -> bool:
     return str(_cfg(settings, key, env, default)).strip().lower() not in ("0", "false", "no", "off")
-
-
-def _item_key(link: str, account: str, title: str) -> str:
-    normalized = normalize_wechat_url(link) if link else ""
-    if normalized:
-        return normalized
-    return f"{account}\x00{title}"
 
 
 def _normalize_item(raw: dict, account: str) -> dict | None:
@@ -201,55 +184,105 @@ def _normalize_item(raw: dict, account: str) -> dict | None:
         "author": author,
         "published": _to_float(published),
         "digest": str(raw.get("digest") or ""),
-        "cover": str(raw.get("cover_url") or raw.get("cover") or ""),
+        "cover": "",  # 只允许文章列表的 cover 作为封面
         "path": path,
     }
 
 
-def collect_items(account: str | None = None) -> list:
-    """合并「手动下载历史」与「订阅抓取缓存」，按链接去重、按时间倒序。"""
-    articles = _load_all_articles()
-    history = _load_history()
+def _active_accounts(account=None):
+    """以启用的 fakeid 为准。对没有 ID 的旧记录仅接受无歧义的昵称。"""
+    from backend.rss_scheduler import rss_scheduler
 
-    merged: dict = {}
-    order: list = []
+    subscriptions = rss_scheduler.get_subscriptions()
+    saved = load_json(ACCOUNTS_FILE, [])
+    names = {}
+    aliases = {}
+    known = {}
+    for row in saved if isinstance(saved, list) else []:
+        if not isinstance(row, dict):
+            continue
+        fid = row.get("fakeid") or row.get("bookId")
+        if fid:
+            known.setdefault(row.get("nickname"), set()).add(fid)
+            if row.get("bookId"):
+                aliases[row["bookId"]] = fid
+    for sub in subscriptions:
+        name = sub.get("nickname")
+        fid = aliases.get(sub["fakeid"], sub["fakeid"])
+        known.setdefault(name, set()).add(fid)
+        if sub.get("enabled") and name and name not in EXCLUDED_ACCOUNTS and (not account or name == account):
+            names[fid] = name
+    by_name = {name: fid for fid, name in names.items() if len(known[name]) == 1}
+    for book_id, fid in aliases.items():
+        if fid in names:
+            names[book_id] = names[fid]
+    return names, by_name
 
-    def push(raw, acc):
-        item = _normalize_item(raw, acc)
-        if not item:
-            return
-        if item["account"] in EXCLUDED_ACCOUNTS:
-            return
-        if account and item["account"] != account:
-            return
-        key = _item_key(item["link"], item["account"], item["title"])
-        if key in merged:
-            # 同一篇：补全缺失字段，保留更早拿到的那条
-            exist = merged[key]
-            for field in ("digest", "cover", "path", "author"):
-                if not exist.get(field) and item.get(field):
-                    exist[field] = item[field]
-            if not exist.get("published") and item.get("published"):
-                exist["published"] = item["published"]
-            return
-        merged[key] = item
-        order.append(key)
 
-    if account:
-        for raw in articles.get(account, []):
-            push(raw, account)
-        for raw in history:
-            if isinstance(raw, dict) and raw.get("success"):
-                push(raw, raw.get("account") or account)
-    else:
-        for acc, arts in articles.items():
-            for raw in arts:
-                push(raw, acc)
-        for raw in history:
-            if isinstance(raw, dict) and raw.get("success"):
-                push(raw, raw.get("account") or "")
+def collect_items(account: str | None = None, *, history_file=None, legacy_file=None,
+                  include_cached=None, active=None) -> list:
+    """列表提供展示字段和封面，成功下载记录提供本地路径。范围由自动订阅决定。"""
+    names, by_name = active if active is not None else _active_accounts(account)
+    if not names:
+        return []
+    if include_cached is None:
+        include_cached = get_settings().get("rss_include_cached", True)
+    history = load_json(history_file or DOWNLOAD_HISTORY_FILE, [])
+    legacy = load_json(legacy_file or RSS_ARTICLES_FILE, {})
+    merged = {}
+    aliases = {}
+    downloaded = set()
 
-    items = [merged[k] for k in order]
+    def push(raw, name, *, cached=False):
+        if not name or not isinstance(raw, dict):
+            return
+        item = _normalize_item(dict(raw, path="") if cached else raw, name)
+        if not item or not item["link"]:
+            return
+        keys = list(article_keys(raw))
+        key = next((aliases[k] for k in keys if k in aliases), keys[0])
+        for alias in keys:
+            aliases[alias] = key
+        if cached:
+            cover = str(raw.get("cover") or "").strip()
+            if cover.startswith(("https://", "http://")) and cover not in (
+                raw.get("avatar"), raw.get("round_head_img")
+            ):
+                item["cover"] = cover
+        elif raw.get("success"):
+            downloaded.add(key)
+        if key not in merged:
+            item["guid"] = key
+            merged[key] = item
+            return
+        current = merged[key]
+        for field in ("title", "digest", "cover", "path", "author", "published"):
+            if not current.get(field) and item.get(field):
+                current[field] = item[field]
+
+    for fid, rows in db.list_cached_articles(names).items():
+        for raw in rows:
+            push(raw, names.get(fid), cached=True)
+    # 旧网址下载记录可能没有可用的公众号名称，只能用已订阅列表中存在的链接关联。
+    cached_accounts = {alias: merged[key]["account"] for alias, key in aliases.items()}
+    for raw in history if isinstance(history, list) else []:
+        if not isinstance(raw, dict) or not raw.get("success"):
+            continue
+        fid = raw.get("fakeid")
+        if not fid:
+            fid = by_name.get(raw.get("account") or raw.get("account_name") or raw.get("source"))
+        name = names.get(fid)
+        if not name and not raw.get("fakeid") and raw.get("account") in (None, "", "链接下载", "url_download"):
+            name = next((cached_accounts[k] for k in article_keys(raw) if k in cached_accounts), None)
+        push(raw, name)
+    if include_cached and isinstance(legacy, dict):
+        for name, rows in legacy.items():
+            if name in by_name and isinstance(rows, list):
+                for raw in rows:
+                    if isinstance(raw, dict) and (not raw.get("fakeid") or names.get(raw["fakeid"]) == name):
+                        push(raw, name)
+
+    items = [v for k, v in merged.items() if include_cached or k in downloaded]
     items.sort(key=lambda x: x["published"], reverse=True)
     return items
 
@@ -534,9 +567,10 @@ def build_feed(account: str | None, limit: int, offset: int,
     ttl = _cfg_int(settings, "rss_cache_ttl", "RSS_CACHE_TTL", DEFAULT_TTL)
     local_avatar = _cfg_bool(settings, "rss_local_avatar", "RSS_LOCAL_AVATAR", True)
     from_article = _cfg_bool(settings, "rss_avatar_from_article", "RSS_AVATAR_FROM_ARTICLE", True)
+    include_cached = settings.get("rss_include_cached", True)
     current_mtimes = _file_mtimes()
     key = (account or "", limit, offset, bool(fulltext), base_url,
-           local_avatar, from_article, current_mtimes, fmt, feed_url)
+           local_avatar, from_article, current_mtimes, fmt, feed_url, include_cached)
 
     now = time.time()
     with _cache_lock:
@@ -552,14 +586,18 @@ def build_feed(account: str | None, limit: int, offset: int,
         if hit and (ttl <= 0 or now - hit[0] < ttl):
             return hit[1], hit[2]
 
-    items = collect_items(account)
+    active = _active_accounts(account)
+    items = collect_items(account, include_cached=include_cached, active=active)
     # limit <= 0 表示不限制（桌面版默认），返回 offset 之后的全部
     window = items[offset:] if limit <= 0 else items[offset:offset + limit]
 
     if account:
         title = account
         description = f"{account}的微信公众号文章"
-        image_url = get_account_avatar(account, items, from_article=from_article)
+        image_url = ""
+        if active[0]:
+            downloaded = [item for item in items if item.get("path")]
+            image_url = get_account_avatar(account, downloaded, from_article=from_article, allow_fetch=False)
         if image_url and local_avatar:
             filename = cache_avatar(image_url)
             if filename:
