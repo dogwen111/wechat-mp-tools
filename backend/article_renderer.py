@@ -41,6 +41,7 @@ def layout(tag, attrs, image, *, article_root=False):
     if article_root:
         # 微信页面由脚本解除初始隐藏，RSS 阅读页移除了这些脚本。
         styles.update(opacity="1", visibility="visible")
+        styles["background-color"] = "#fff"
         if styles.get("display", "").lower() in ("", "none"):
             styles["display"] = "block"
         for prop in ("height", "max-height"):

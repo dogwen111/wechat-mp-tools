@@ -236,7 +236,8 @@ def read_article(ident):
         published = ""
     page = f"""<!doctype html><html lang="zh"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>body{{max-width:720px;margin:auto;padding:1rem;line-height:1.8;overflow-wrap:anywhere}}
+<style>html{{color-scheme:only light}}html,body,article{{background-color:#fff}}
+body{{color:#222;max-width:720px;margin:auto;padding:1rem;line-height:1.8;overflow-wrap:anywhere}}
 img,video,audio{{max-width:100%;height:auto}}pre{{white-space:pre-wrap}}</style>
 <article><h1>{title}</h1><small>{author}{published}</small>{content}</article></html>"""
     policy = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"

@@ -612,8 +612,8 @@ def test_rss_root_visible_without_wechat_scripts(feed_client, monkeypatch, root_
     from backend import rss_proxy
 
     images = "".join(f'<img data-src="{BODY_IMAGE}?index={i}" style="width:80%">' for i in range(5))
-    raw = (f'<div id="js_content" style="{root_style};color:#333;padding:12px">'
-           f'<section style="opacity:0.6">{images}</section><p style="display:none">隐藏</p></div>')
+    raw = (f'<div id="js_content" style="{root_style};color:#333;padding:12px;background:#111">'
+           f'<section style="opacity:0.6;background-color:#fed">{images}</section><p style="display:none">隐藏</p></div>')
     fetch = Mock(return_value=(raw, LINK, ""))
     monkeypatch.setattr(rss_proxy, "fetch_page", fetch)
     entry = proxy_entry(feed_client)
@@ -627,7 +627,9 @@ def test_rss_root_visible_without_wechat_scripts(feed_client, monkeypatch, root_
         assert styles.get("height") == ("120px" if expected_display == "flex" else None)
         assert "overflow" not in styles
         assert styles["color"] == "#333" and styles["padding"] == "12px"
-        assert root.section["style"] == "opacity:0.6"
+        assert "html,body,article{background-color:#fff}" in page.style.string
+        assert styles["background-color"] == "#fff"
+        assert root.section["style"] == "opacity:0.6;background-color:#fed"
         assert root.p["style"] == "display:none"
         assert len(root.select('img[src*="/rss/resource/"][style*="width:80%"]')) == 5
     fetch.assert_called_once_with(LINK)
