@@ -16,7 +16,7 @@ SVG_ATTRS = set("viewbox fill stroke stroke-width d x y x1 x2 y1 y2 width height
 BACKGROUND = re.compile(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", re.I)
 
 
-def layout(tag, attrs, image):
+def layout(tag, attrs, image, *, article_root=False):
     styles = {}
     for declaration in attrs.get("style", "").split(";"):
         prop, _, value = declaration.partition(":")
@@ -38,6 +38,14 @@ def layout(tag, attrs, image):
         functions = re.findall(r"([\w-]+)\s*\(", value.lower())
         if all(f in ("rgb", "rgba", "hsl", "hsla", "calc", "repeat", "minmax", "min", "max") for f in functions):
             styles[prop] = value
+    if article_root:
+        # 微信页面由脚本解除初始隐藏，RSS 阅读页移除了这些脚本。
+        styles.update(opacity="1", visibility="visible")
+        if styles.get("display", "").lower() in ("", "none"):
+            styles["display"] = "block"
+        for prop in ("height", "max-height"):
+            if re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-zA-Z]+|%)?", styles.get(prop, "")):
+                del styles[prop]
     if tag.name in SVG_TAGS:
         for name in SVG_ATTRS:
             value = attrs.get(name, "")

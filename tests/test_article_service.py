@@ -600,3 +600,34 @@ def test_image_server_partial_retry_and_dedup(feed_client, image_server, monkeyp
     wait_images()
     assert calls == [BODY_IMAGE]
     assert images.manage()["images"] == 2 and images.manage()["complete"] == 2
+
+
+@pytest.mark.parametrize("root_style, expected_display", [
+    ("opacity:0", "block"),
+    ("opacity:0.0;visibility:hidden;display:None;height:0px;overflow:hidden", "block"),
+    ("display:flex;height:120px", "flex"),
+])
+def test_rss_root_visible_without_wechat_scripts(feed_client, monkeypatch, root_style, expected_display):
+    from bs4 import BeautifulSoup
+    from backend import rss_proxy
+
+    images = "".join(f'<img data-src="{BODY_IMAGE}?index={i}" style="width:80%">' for i in range(5))
+    raw = (f'<div id="js_content" style="{root_style};color:#333;padding:12px">'
+           f'<section style="opacity:0.6">{images}</section><p style="display:none">隐藏</p></div>')
+    fetch = Mock(return_value=(raw, LINK, ""))
+    monkeypatch.setattr(rss_proxy, "fetch_page", fetch)
+    entry = proxy_entry(feed_client)
+    for _ in range(2):  # 首次获取和读取原始 HTML 缓存都要恢复可见性
+        page = BeautifulSoup(feed_client.get(entry["url"]).text, "html.parser")
+        root = page.select_one("article > div")
+        styles = dict(pair.split(":", 1) for pair in root["style"].split(";"))
+        assert styles["opacity"] == "1"
+        assert styles["visibility"] == "visible"
+        assert styles["display"] == expected_display
+        assert styles.get("height") == ("120px" if expected_display == "flex" else None)
+        assert "overflow" not in styles
+        assert styles["color"] == "#333" and styles["padding"] == "12px"
+        assert root.section["style"] == "opacity:0.6"
+        assert root.p["style"] == "display:none"
+        assert len(root.select('img[src*="/rss/resource/"][style*="width:80%"]')) == 5
+    fetch.assert_called_once_with(LINK)

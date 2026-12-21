@@ -200,7 +200,7 @@ def render_body(raw, item, items, base, ident):
                 tag["rel"] = "noopener noreferrer"
         article_renderer.layout(tag, attrs, source)
     wrapper = soup.new_tag("div")
-    article_renderer.layout(wrapper, body.attrs, source)
+    article_renderer.layout(wrapper, body.attrs, source, article_root=True)
     try:
         images.schedule(ident, sources, _open)
     except OSError:
