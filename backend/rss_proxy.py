@@ -124,7 +124,7 @@ def fetch_page(url):
             return data.decode("utf-8", "replace"), url, ""
 
 
-TAGS = set("p div section span br hr strong b i em ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote pre code figure figcaption small sup sub u s a img video audio source".split())
+TAGS = set("p div section span br hr strong b i em ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote pre code figure figcaption details summary small sup sub u s a img video audio source".split())
 
 
 def render_body(raw, item, items, base, ident, *, schedule=True):
@@ -152,6 +152,7 @@ def render_body(raw, item, items, base, ident, *, schedule=True):
 
     source(item.get("cover"))
 
+    article_renderer.inline_rules(soup, body, _open if schedule else None)
     videos = iter(downloader._group_video_urls(downloader._extract_video_urls(raw)))
     for tag in body.find_all(["script", "style", "object", "embed", "template", "form", "noscript"]):
         tag.decompose()
@@ -173,6 +174,8 @@ def render_body(raw, item, items, base, ident, *, schedule=True):
         elif tag.name == "mpvoice":
             tag.name = "audio"
             src = "https://mp.weixin.qq.com/mp/voice?" + urlencode({"voice_id": attrs.get("voice_encode_fileid", "")})
+        if "swiper-wrapper" in attrs.get("class", []) or "carousel-track" in attrs.get("class", []):
+            tag["data-gallery"] = "auto" if attrs.get("data-autoplay") in ("true", "1") else "manual"
         if tag.name not in TAGS and tag.name not in article_renderer.SVG_TAGS:
             tag.unwrap()
             continue
@@ -236,13 +239,16 @@ def read_article(ident):
         published = datetime.fromtimestamp(item["published"]).strftime(" · %Y-%m-%d") if item["published"] else ""
     except (OverflowError, ValueError, OSError):
         published = ""
+    from backend.runtime import resource_dir
+    runtime = (resource_dir() / "frontend/js/rss-reader.js").read_text(encoding="utf8")
+    nonce = secrets.token_hex(16)
     page = f"""<!doctype html><html lang="zh"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
 <style>html{{color-scheme:only light}}html,body,article{{background-color:#fff}}
 body{{color:#222;max-width:720px;margin:auto;padding:1rem;line-height:1.8;overflow-wrap:anywhere}}
 img,video,audio{{max-width:100%;height:auto}}pre{{white-space:pre-wrap}}</style>
-<article><h1>{title}</h1><small>{author}{published}</small>{content}</article></html>"""
-    policy = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+<article><h1>{title}</h1><small>{author}{published}</small>{content}</article><script nonce="{nonce}">{runtime}</script></html>"""
+    policy = f"script-src 'nonce-{nonce}'; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
     return Response(page, headers={**PRIVATE, "Content-Security-Policy": policy})
 
 
