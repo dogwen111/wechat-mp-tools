@@ -412,6 +412,15 @@ const AccountsPage = {
 
                     <hr style="border: 0; border-top: 1px solid var(--border-color); margin: var(--spacing-lg) 0;">
 
+                    <div id="rss-options" ${isSubscribed ? '' : 'hidden'}>
+                        <label>缓存范围<select class="form-input" id="sub-auto_cache_scope"><option value="">跟随全局设置</option><option value="new">仅新增文章</option><option value="latest">最近 N 篇</option><option value="all">全部历史</option></select></label>
+                        <label>最近文章数<input class="form-input" id="sub-auto_cache_limit" type="number" min="1" max="10000" placeholder="跟随全局设置"></label>
+                        <label>正文输出<select class="form-input" id="sub-content_output"><option value="">跟随全局设置</option><option value="full">全文</option><option value="summary">摘要</option></select></label>
+                        <label>主链接<select class="form-input" id="sub-article_link_mode"><option value="">跟随全局设置</option><option value="original">微信原文</option><option value="proxy">本地阅读页</option></select></label>
+                        <label>正式下载<select class="form-input" id="sub-auto_download"><option value="">跟随全局设置</option><option value="true">开启</option><option value="false">关闭</option></select></label>
+                        <button class="btn btn-secondary" id="sub-save">保存阅读设置</button>
+                        <button class="btn btn-secondary" id="sub-fill">补全历史缓存</button>
+                    </div>
                     <!-- RSS Feed URL -->
                     <label style="display: block; font-size: 0.85rem; font-weight: 500; margin-bottom: 6px; color: var(--text-primary);">
                         RSS Feed 地址
@@ -441,6 +450,20 @@ const AccountsPage = {
         const defaultIntervalHint = overlay.querySelector('#rss-default-interval-hint');
         const globalScheduleHint = overlay.querySelector('#rss-global-schedule-hint');
         const statusContainer = overlay.querySelector('#rss-status-container');
+        const options = overlay.querySelector('#rss-options');
+        const fields = options.querySelectorAll('input,select');
+        for (const field of fields) field.value = sub?.[field.id.slice(4)] ?? '';
+        overlay.querySelector('#sub-fill').onclick = () => SettingsPage.cacheJobs('all', fakeid);
+        overlay.querySelector('#sub-save').onclick = async () => {
+            const payload = {interval_minutes: Number(intervalSelect.value)};
+            for (const field of fields) {
+                const key = field.id.slice(4);
+                payload[key] = !field.value ? null : key === 'auto_download' ? field.value === 'true' :
+                    key === 'auto_cache_limit' ? Number(field.value) : field.value;
+            }
+            await API.accounts.rssSubscribe(fakeid, payload);
+            Toast.success('阅读设置已保存');
+        };
 
         const syncHints = () => {
             if (defaultIntervalHint) {
@@ -655,6 +678,7 @@ const AccountsPage = {
         checkbox.addEventListener('change', async (e) => {
             const checked = e.target.checked;
             intervalContainer.classList.toggle('is-open', checked);
+            options.hidden = !checked;
             checkbox.disabled = true;
             try {
                 if (checked) {
@@ -682,6 +706,7 @@ const AccountsPage = {
                     renderStatusSection();
                 }
             } catch (err) {
+                options.hidden = checked;
                 e.target.checked = !checked;
                 isSubscribed = !checked;
                 intervalContainer.classList.toggle('is-open', !checked);

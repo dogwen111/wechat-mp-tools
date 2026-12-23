@@ -228,7 +228,9 @@ const SettingsPage = {
                 <div class="card">
                     <div class="card-header"><h3 class="card-title">文章内容缓存</h3></div>
                     <div class="card-body">
-                        <span id="content-cache-stats">正在统计…</span>
+                        <button class="btn btn-secondary btn-sm" onclick="SettingsPage.cacheJobs('all')">补全历史缓存</button>
+                        <button class="btn btn-secondary btn-sm" onclick="SettingsPage.cacheJobs('retry')">重试失败任务</button>
+                        <br><span id="content-cache-stats">正在统计…</span>
                         <button class="btn btn-secondary btn-sm" onclick="SettingsPage.contentCache('images')">清理图片缓存</button>
                         <button class="btn btn-secondary btn-sm" onclick="SettingsPage.contentCache('all')">清理全部内容缓存</button>
                         <div class="form-hint">阅读和下载共享正文及图片，长期保留。清理不会删除下载文件、历史或文章列表。</div>
@@ -238,11 +240,23 @@ const SettingsPage = {
                     </div>
                     <div class="card-body" style="padding: 0 var(--spacing-md) var(--spacing-md);">
                         <div class="form-group" style="margin-top: var(--spacing-md);">
+                            <label>自动缓存范围<select class="form-input" id="setting-auto_cache_scope">
+                                <option value="new">仅新增文章</option><option value="latest">最近 N 篇</option><option value="all">全部已收录文章</option>
+                            </select></label>
+                            <label>最近文章数<input class="form-input" type="number" min="1" max="10000" id="setting-auto_cache_limit"></label>
+                            <label>RSS 内容输出<select class="form-input" id="setting-content_output">
+                                <option value="full">已缓存文章输出全文</option><option value="summary">仅摘要</option>
+                            </select></label>
+                            <label>RSS 主链接<select class="form-input" id="setting-article_link_mode">
+                                <option value="original">微信原文</option><option value="proxy">本地阅读页</option>
+                            </select></label>
+                            <label>RSS 输出数量（0 不限）<input class="form-input" type="number" min="0" max="500" id="setting-max_items"></label>
+                            <label class="form-checkbox-label"><input type="checkbox" id="setting-auto_download">定时采集时同时生成正式下载文件</label>
                             <label class="form-checkbox-label" for="setting-rss-include-cached">
                                 <input type="checkbox" id="setting-rss-include-cached" checked>
                                 <span>收录已缓存但未下载的文章</span>
                             </label>
-                            <div class="form-hint">仅输出已开启自动订阅的公众号。打开文章时获取并缓存正文。封面取自文章列表，首次打开时后台缓存图片，音视频仅代理转发。</div>
+                            <div class="form-hint">仅输出已开启自动订阅的公众号。封面取自文章列表，音视频仅代理转发。</div>
                         </div>
                         <div class="form-group" style="margin-top: var(--spacing-md);">
                             <label class="form-label" for="setting-rss-base-url">对外基准地址 (RSS_BASE_URL)</label>
@@ -296,6 +310,13 @@ const SettingsPage = {
         }
     },
 
+    async cacheJobs(action, fakeid = '') {
+        if (action === 'all' && !confirm('补全已订阅的历史图文？大量文章会占用网络和磁盘空间。')) return;
+        const result = await API.post('/api/articles/content-cache/jobs', {action, fakeid});
+        Toast.success('等待缓存 ' + result.waiting + ' 篇');
+        this.contentCache();
+    },
+
     async contentCache(scope = '') {
         const stats = document.getElementById('content-cache-stats');
         const label = scope === 'images' ? '图片' : '全部图文';
@@ -306,7 +327,7 @@ const SettingsPage = {
                 {method: scope ? 'DELETE' : 'GET'});
             stats.textContent = '正文 ' + result.count + ' 篇（' + mb(result.bytes) + '） · 图片 ' +
                 result.images + ' 张（' + mb(result.image_bytes) + '） · 合计 ' + mb(result.bytes + result.image_bytes) +
-                ' · 图文完整 ' + result.complete + ' 篇 · 待补齐 ' + result.partial + ' 篇 ';
+                ' · 图文完整 ' + result.complete + ' 篇 · 待补齐 ' + result.partial + ' 篇 · 等待 ' + result.waiting + ' 篇 · 失败 ' + result.failed + ' 篇 ';
         } catch {
             stats.textContent = '无法读取内容缓存信息';
         }
@@ -382,6 +403,12 @@ const SettingsPage = {
         if (rssSchedulesEnabled) rssSchedulesEnabled.checked = !!data.rss_interval_schedules_enabled;
         if (rssUploadEnabled) rssUploadEnabled.checked = data.rss_upload_enabled !== undefined ? !!data.rss_upload_enabled : false;
         if (rssUploadUrl) rssUploadUrl.value = data.rss_upload_url || '';
+        document.getElementById('setting-auto_cache_scope').value = data.rss_auto_cache_scope ?? 'new';
+        document.getElementById('setting-auto_cache_limit').value = data.rss_auto_cache_limit ?? 50;
+        document.getElementById('setting-content_output').value = data.rss_content_output ?? 'full';
+        document.getElementById('setting-article_link_mode').value = data.rss_article_link_mode ?? 'original';
+        document.getElementById('setting-max_items').value = data.rss_max_items ?? 50;
+        document.getElementById('setting-auto_download').checked = data.rss_auto_download ?? false;
         const includeCached = document.getElementById('setting-rss-include-cached');
         if (includeCached) includeCached.checked = data.rss_include_cached !== false;
         if (rssBaseUrl) rssBaseUrl.value = data.rss_base_url || '';
@@ -629,6 +656,12 @@ const SettingsPage = {
             rss_interval_schedules: collectedSchedules,
             rss_upload_enabled: rssUploadEnabled ? rssUploadEnabled.checked : false,
             rss_upload_url: rssUploadUrl ? rssUploadUrl.value.trim() : '',
+            rss_auto_cache_scope: document.getElementById('setting-auto_cache_scope').value,
+            rss_auto_cache_limit: Number(document.getElementById('setting-auto_cache_limit').value),
+            rss_content_output: document.getElementById('setting-content_output').value,
+            rss_article_link_mode: document.getElementById('setting-article_link_mode').value,
+            rss_max_items: Number(document.getElementById('setting-max_items').value),
+            rss_auto_download: document.getElementById('setting-auto_download').checked,
             rss_include_cached: document.getElementById('setting-rss-include-cached')?.checked !== false,
             rss_base_url: rssBaseUrl ? rssBaseUrl.value.trim() : '',
             rss_token: rssToken ? rssToken.value.trim() : '',
@@ -671,6 +704,12 @@ const SettingsPage = {
                 rss_interval_schedules: [],
                 rss_upload_enabled: false,
                 rss_upload_url: '',
+                rss_auto_cache_scope: 'new',
+                rss_auto_cache_limit: 50,
+                rss_content_output: 'full',
+                rss_article_link_mode: 'original',
+                rss_max_items: 50,
+                rss_auto_download: false,
                 rss_include_cached: true,
                 rss_base_url: '',
                 rss_token: '',

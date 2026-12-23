@@ -114,6 +114,9 @@ def update_settings():
     data = request.get_json() or {}
     settings = get_settings()
     settings.update(data)
+    from backend.config import validate_rss_options
+    if not validate_rss_options(settings):
+        return {"error": "请检查 RSS 缓存范围、数量和输出设置"}, 400
     if "rss_interval_schedules_enabled" in data:
         settings["rss_interval_schedules_enabled"] = bool(settings.get("rss_interval_schedules_enabled"))
     if "rss_interval_schedules" in data:

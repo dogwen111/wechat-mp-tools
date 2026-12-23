@@ -603,11 +603,25 @@ def rss_subscribe(fakeid):
     interval = data.get("interval_minutes", 60)
     schedule_enabled = data["schedule_enabled"] if "schedule_enabled" in data else None
     interval_schedules = data["interval_schedules"] if "interval_schedules" in data else None
+    policy = {}
+    for field, choices in (("auto_cache_scope", ("new", "latest", "all")),
+                           ("content_output", ("full", "summary")),
+                           ("article_link_mode", ("original", "proxy")),
+                           ("auto_download", (True, False))):
+        if field in data:
+            if data[field] is not None and data[field] not in choices:
+                return jsonify(error="无效订阅设置"), 400
+            policy[field] = data[field]
+    if "auto_cache_limit" in data:
+        limit = data["auto_cache_limit"]
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 10000):
+            return jsonify(error="缓存数量应为 1 至 10000"), 400
+        policy["auto_cache_limit"] = limit
     sub = rss_scheduler.add_subscription(
         fakeid,
         interval_minutes=interval,
         schedule_enabled=schedule_enabled,
-        interval_schedules=interval_schedules,
+        interval_schedules=interval_schedules, policy=policy,
     )
     if not sub:
         return jsonify({"error": "添加订阅失败，请确认公众号已收藏"}), 400
