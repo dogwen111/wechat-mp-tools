@@ -29,7 +29,7 @@ from urllib.parse import quote, urlencode
 
 from flask import Response
 
-from backend import db
+from backend import db, article_cache_queue as queue, article_content, rss_proxy
 from backend.rss_proxy import feed_links
 from backend.article_service import article_keys
 from backend.avatar_cache import article_avatar, avatar_account_ids, cache_avatar
@@ -190,6 +190,22 @@ def _normalize_item(raw: dict, account: str) -> dict | None:
     }
 
 
+def subscription_index():
+    from backend.rss_scheduler import rss_scheduler
+
+    subs = {s["fakeid"]: s for s in rss_scheduler.get_subscriptions() if s.get("enabled")}
+    for row in load_json(ACCOUNTS_FILE, []):
+        if not isinstance(row, dict):
+            continue
+        fid, book = row.get("fakeid"), row.get("bookId")
+        if fid and book:
+            if fid in subs:
+                subs.setdefault(book, subs[fid])
+            elif book in subs:
+                subs.setdefault(fid, subs[book])
+    return subs
+
+
 def _active_accounts(account=None):
     """以启用的 fakeid 为准。对没有 ID 的旧记录仅接受无歧义的昵称。"""
     from backend.rss_scheduler import rss_scheduler
@@ -234,7 +250,7 @@ def collect_items(account: str | None = None, *, history_file=None, legacy_file=
     aliases = {}
     downloaded = set()
 
-    def push(raw, name, *, cached=False):
+    def push(raw, name, *, cached=False, fid=None):
         if not name or not isinstance(raw, dict):
             return
         item = _normalize_item(dict(raw, path="") if cached else raw, name)
@@ -253,6 +269,7 @@ def collect_items(account: str | None = None, *, history_file=None, legacy_file=
         elif raw.get("success"):
             downloaded.add(key)
         if key not in merged:
+            item["fakeid"] = fid or by_name.get(name)
             item["guid"] = key
             merged[key] = item
             return
@@ -263,7 +280,7 @@ def collect_items(account: str | None = None, *, history_file=None, legacy_file=
 
     for fid, rows in db.list_cached_articles(names).items():
         for raw in rows:
-            push(raw, names.get(fid), cached=True)
+            push(raw, names.get(fid), cached=True, fid=fid)
     # 旧网址下载记录可能没有可用的公众号名称，只能用已订阅列表中存在的链接关联。
     cached_accounts = {alias: merged[key]["account"] for alias, key in aliases.items()}
     for raw in history if isinstance(history, list) else []:
@@ -275,7 +292,7 @@ def collect_items(account: str | None = None, *, history_file=None, legacy_file=
         name = names.get(fid)
         if not name and not raw.get("fakeid") and raw.get("account") in (None, "", "链接下载", "url_download"):
             name = next((cached_accounts[k] for k in article_keys(raw) if k in cached_accounts), None)
-        push(raw, name)
+        push(raw, name, fid=fid)
     if include_cached and isinstance(legacy, dict):
         for name, rows in legacy.items():
             if name in by_name and isinstance(rows, list):
@@ -283,7 +300,8 @@ def collect_items(account: str | None = None, *, history_file=None, legacy_file=
                     if isinstance(raw, dict) and (not raw.get("fakeid") or names.get(raw["fakeid"]) == name):
                         push(raw, name)
 
-    items = [v for k, v in merged.items() if include_cached or k in downloaded]
+    items = [v for k, v in merged.items()
+             if include_cached or k in downloaded or article_content.present(k)]
     items.sort(key=lambda x: x["published"], reverse=True)
     return items
 

@@ -274,7 +274,7 @@ class ArticleService:
     def discover_subscription(self, sub):
         """读取增量边界，缓存扫描到的完整列表，返回需要采集正文的文章。"""
         fid, name = sub["fakeid"], sub["nickname"]
-        cutoff = float(sub.get("enabled_at") or sub.get("last_fetch_time") or time.time())
+        cutoff = max(float(sub.get("enabled_at") or 0), float(sub.get("last_fetch_time") or 0)) or time.time()
 
         def historical_row(row):
             try:

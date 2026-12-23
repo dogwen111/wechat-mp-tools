@@ -1,4 +1,5 @@
 """Shared original pages. A cache hit never counts as a completed download."""
+from contextlib import nullcontext
 import hashlib
 import html
 import json
@@ -87,6 +88,11 @@ def manage(clear=False):
             else:
                 count += int(p.suffix == ".html")
                 size += p.stat().st_size
+        for sheet in (root() / "styles").glob("*.css"):
+            if clear:
+                sheet.unlink(missing_ok=True)
+            else:
+                size += sheet.stat().st_size
     return {"count": count, "bytes": size}
 
 
@@ -136,7 +142,7 @@ def saved_page(directory, offline=False):
 
 def acquire(key, url, fetch, *, directory=None, reading=False, refresh=False):
     """fetch returns (html, final_url, error), as does the existing downloader."""
-    with _locks[int(identifier(key)[:4], 16) % len(_locks)]:
+    with (_locks[int(identifier(key)[:4], 16) % len(_locks)] if fetch is not None else nullcontext()):
         if not refresh:
             # Exported *_raw.html is a wrapper around the extracted body. Prefer
             # the original network response when available (it has video metadata).
@@ -165,6 +171,8 @@ def acquire(key, url, fetch, *, directory=None, reading=False, refresh=False):
                     local = local.replace('"' + relative + '"', '"' + remote.replace('"', '%22') + '"')
                 if '="media/' not in local and not config.load_json(Path(directory) / "metadata.json", {}).get("leftover_urls"):
                     return local, url, ""
+        if fetch is None:
+            return "", url, ""
         raw, final, error = fetch()
         if valid(raw):
             data = raw.encode()
@@ -176,6 +184,8 @@ def acquire(key, url, fetch, *, directory=None, reading=False, refresh=False):
                 with _files:
                     atomic_write(page, data)
                     atomic_write(meta, json.dumps(info, ensure_ascii=False).encode())
+                    from backend.article_cache_queue import changed
+                    changed()
             except OSError:
                 log.warning("正文缓存写入失败", exc_info=True)
         elif reading:

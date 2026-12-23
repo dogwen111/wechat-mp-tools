@@ -35,7 +35,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_TYPE", "sqlite")
     monkeypatch.setenv("DB_SQLITE_PATH", str(tmp_path / "test.db"))
     config.save_json(config.APP_SETTINGS_FILE, {
-        "download_dir": str(tmp_path), "max_retries": 2, "rss_upload_enabled": False,
+        "download_dir": str(tmp_path), "max_retries": 2, "rss_upload_enabled": False, "rss_auto_download": True, "rss_article_link_mode": "proxy",
     })
     assert db.init_db()
     monkeypatch.setattr(request_profile, "sleep_throttled", lambda *a, **kw: None)

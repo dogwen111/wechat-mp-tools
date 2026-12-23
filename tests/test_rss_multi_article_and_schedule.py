@@ -44,7 +44,7 @@ def isolated_rss(monkeypatch, tmp_path):
                 "rss_start_minute": 0,
                 "rss_end_hour": 24,
                 "rss_end_minute": 0,
-                "rss_upload_enabled": False,
+                "rss_upload_enabled": False, "rss_auto_download": True, "rss_article_link_mode": "proxy",
                 "rss_interval_schedules_enabled": False,
                 "rss_interval_schedules": [],
             },

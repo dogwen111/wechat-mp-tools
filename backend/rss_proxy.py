@@ -96,7 +96,8 @@ def _lookup(kind, ident):
     sig = request.args.get("sig", "")
     if not re.fullmatch("[0-9a-f]{64}", sig) or not hmac.compare_digest(sig, signature(kind, ident, target)):
         abort(403)
-    items = _index(rss_feed._file_mtimes(), config.get_settings().get("rss_include_cached", True), config.DATA_DIR)
+    from backend import article_cache_queue as queue
+    items = _index(rss_feed._file_mtimes() + (queue.generation,), config.get_settings().get("rss_include_cached", True), config.DATA_DIR)
     item = items.get(ident)
     if not item:
         abort(404)

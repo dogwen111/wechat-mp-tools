@@ -2370,6 +2370,20 @@ def article_content_cache():
     scope = request.args.get("scope", "all")
     if scope not in ("all", "images"):
         return jsonify(error="未知清理范围"), 400
+    from backend import article_cache_queue as queue
     stats = article_content.manage(clear and scope == "all")
     stats.update(article_image_cache.manage(clear))
+    if clear:
+        queue.changed()
+    stats.update(queue.stats())
     return jsonify(stats)
+
+@articles_bp.post("/content-cache/jobs")
+def content_jobs():
+    from backend import article_cache_queue as queue
+    data = request.get_json() or {}
+    action = data.get("action")
+    if action not in ("all", "retry"):
+        return jsonify(error="未知缓存任务"), 400
+    queue.scan(action, data.get("fakeid"))
+    return jsonify(queue.stats())

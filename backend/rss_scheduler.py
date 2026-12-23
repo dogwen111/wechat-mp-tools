@@ -95,6 +95,7 @@ class RssScheduler:
         interval_minutes: int = 60,
         schedule_enabled: bool | None = None,
         interval_schedules: list | None = None,
+        policy=None,
     ) -> dict:
         with self._lock:
             interval_minutes = self._normalize_interval_minutes(interval_minutes)
@@ -131,6 +132,7 @@ class RssScheduler:
                         else self.normalize_interval_schedules(interval_schedules)
                     )
 
+                    sub.update(policy or {})
                     sub["nickname"] = nickname
                     sub["interval_minutes"] = interval_minutes
                     sub["schedule_enabled"] = new_sched_enabled
@@ -172,6 +174,7 @@ class RssScheduler:
                 "last_upload_attempted": False,
                 "last_upload_disabled": False,
             }
+            new_sub.update(policy or {})
             self._schedule_next_fetch(new_sub)
             subs.append(new_sub)
             self._save_subscriptions(subs)
@@ -195,13 +198,14 @@ class RssScheduler:
         interval_minutes: int = 60,
         schedule_enabled: bool | None = None,
         interval_schedules: list | None = None,
+        policy=None,
     ) -> dict:
         return self.subscribe(
             fakeid,
             nickname,
             interval_minutes,
             schedule_enabled=schedule_enabled,
-            interval_schedules=interval_schedules,
+            interval_schedules=interval_schedules, policy=policy,
         )
 
     def remove_subscription(self, fakeid: str) -> bool:
@@ -730,6 +734,10 @@ class RssScheduler:
             service = ArticleService(get_settings(), DOWNLOAD_HISTORY_FILE, _fetch_articles_page,
                                      legacy_file=RSS_ARTICLES_FILE)
             new_articles = service.discover_subscription(sub)
+            from backend.article_cache_queue import policy
+            if not policy(service.settings, sub)["auto_download"]:
+                new_count = len(new_articles)
+                new_articles = []
             for i, article in enumerate(reversed(new_articles)):
                 result = service.collect(article, nickname)
                 if result["success"] and not result.get("skipped"):
@@ -1176,6 +1184,8 @@ class RssScheduler:
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
+        from backend import article_cache_queue
+        article_cache_queue.start(self._stop_event)
         self._thread = threading.Thread(target=self._run_loop, daemon=True, name="rss-scheduler")
         self._thread.start()
 

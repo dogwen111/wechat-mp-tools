@@ -70,7 +70,12 @@ DEFAULT_SETTINGS = {
     # RSS 输出：单次条数上限（0 = 不限制，保持桌面版原有行为）、缓存秒数、
     # 访问令牌（留空不鉴权）、对外地址
     "rss_include_cached": True,
-    "rss_max_items": 0,
+    "rss_max_items": 50,
+    "rss_auto_cache_scope": "new",
+    "rss_auto_cache_limit": 50,
+    "rss_content_output": "full",
+    "rss_article_link_mode": "original",
+    "rss_auto_download": False,
     "rss_cache_ttl": 300,
     "rss_token": "",
     "rss_base_url": "",
@@ -459,3 +464,14 @@ def get_default_wechat_ua() -> str:
         return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.5304.110 Safari/537.36 NetType/WIFI MicroMessenger/7.0.20.1781(0x6700143B) WindowsWechat ClientCanvas/1.0.0"
     return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.5304.110 Safari/537.36 NetType/WIFI MicroMessenger/6.8.0(0x16080000) MacWechat/store ClientCanvas/1.0.0"
 
+
+
+def validate_rss_options(settings):
+    limit = settings.get("rss_auto_cache_limit", 50)
+    count = settings.get("rss_max_items", 50)
+    return (type(limit) is int and 1 <= limit <= 10000
+            and type(count) is int and 0 <= count <= 500
+            and settings.get("rss_auto_cache_scope") in ("new", "latest", "all")
+            and settings.get("rss_content_output") in ("full", "summary")
+            and settings.get("rss_article_link_mode") in ("original", "proxy")
+            and isinstance(settings.get("rss_auto_download"), bool))
