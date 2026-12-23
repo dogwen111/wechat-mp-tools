@@ -127,7 +127,7 @@ def fetch_page(url):
 TAGS = set("p div section span br hr strong b i em ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote pre code figure figcaption small sup sub u s a img video audio source".split())
 
 
-def render_body(raw, item, items, base, ident):
+def render_body(raw, item, items, base, ident, *, schedule=True):
     soup = BeautifulSoup(raw, "html.parser")
     body = soup.find(id="js_content")
     if not body or not (body.get_text(strip=True) or body.find(["img", "video", "iframe", "audio", "mpvoice"])):
@@ -203,7 +203,8 @@ def render_body(raw, item, items, base, ident):
     wrapper = soup.new_tag("div")
     article_renderer.layout(wrapper, body.attrs, source, article_root=True)
     try:
-        images.schedule(ident, sources, _open)
+        if schedule:
+            images.schedule(ident, sources, _open)
     except OSError:
         # A read-only or full cache volume must not prevent reading.
         pass

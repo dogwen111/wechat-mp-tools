@@ -405,16 +405,27 @@ def _read_content(item: dict, base_url: str) -> str:
     return ""
 
 
-def _summary(item, link, cover):
+def _output(item, base, full):
+    proxy, cover = feed_links(item, base)
+    original = item["link"]
+    opts = item.get("policy", {})
+    link = proxy if opts.get("article_link_mode") == "proxy" else original
+    if full and opts.get("content_output", "full") == "full":
+        key = item["guid"]
+        raw, _, _ = article_content.acquire(key, original, None, directory=item.get("path"), reading=True)
+        if raw:
+            body = rss_proxy.render_body(raw, item, [], base, article_content.identifier(key), schedule=False)
+            if body:
+                return link, cover, body + f'<hr><p><a href="{_attr(original)}">阅读微信原文 ↗</a></p>'
     image = f'<img src="{_attr(cover)}" alt="文章封面">' if cover else ""
-    return f'{image}<p>{_text(item["digest"])}</p><p><a href="{_attr(link)}">阅读全文</a></p>'
+    return link, cover, f'{image}<p>{_text(item["digest"])}</p><p><a href="{_attr(original)}">阅读微信原文 ↗</a></p>'
 
 
 def render_feed(items: list, title: str, description: str,
                 base_url: str, fulltext: bool = True, image_url: str = "") -> str:
     xml_items = []
     for item in items:
-        xml_link, cover = feed_links(item, base_url)
+        xml_link, cover, content = _output(item, base_url, fulltext)
         if not xml_link:
             continue
 
@@ -437,12 +448,8 @@ def render_feed(items: list, title: str, description: str,
                 '      <enclosure url="%s" type="image/jpeg" length="0"/>'
                 % _attr(cover)
             )
-        if fulltext:
-            content = _summary(item, xml_link, cover)
-            if content:
-                parts.append(
-                    "      <content:encoded>%s</content:encoded>" % _cdata(content)
-                )
+        if fulltext and content:
+            parts.append("      <content:encoded>%s</content:encoded>" % _cdata(content))
         parts.append("    </item>")
         xml_items.append("\n".join(parts))
 
@@ -492,7 +499,7 @@ def render_json_feed(items: list, title: str, description: str, base_url: str,
     """JSON Feed 1.1，与 render_feed 共用同一份条目数据与链接/正文处理。"""
     json_items = []
     for item in items:
-        url, cover = feed_links(item, base_url)
+        url, cover, content = _output(item, base_url, fulltext)
         if not url:
             continue
         entry = {"id": item.get("guid") or item["link"] or url, "url": url}
@@ -502,8 +509,7 @@ def render_json_feed(items: list, title: str, description: str, base_url: str,
             entry["title"] = item["title"]
         if item["digest"]:
             entry["summary"] = item["digest"]
-        content = _summary(item, url, cover) if fulltext else ""
-        if content:
+        if fulltext and content:
             entry["content_html"] = content
         else:
             # 规范要求 content_html / content_text 至少有一个
@@ -573,7 +579,10 @@ def build_feed(account: str | None, limit: int, offset: int,
     local_avatar = _cfg_bool(settings, "rss_local_avatar", "RSS_LOCAL_AVATAR", True)
     from_article = _cfg_bool(settings, "rss_avatar_from_article", "RSS_AVATAR_FROM_ARTICLE", True)
     include_cached = settings.get("rss_include_cached", True)
-    current_mtimes = _file_mtimes()
+    queue.sync()
+    pending = queue.stats()["waiting"]
+    current_mtimes = _file_mtimes() + (queue.generation, tuple(queue.policy(settings, {}).values()),
+                                      int(time.time()) if pending else 0)
     key = (account or "", limit, offset, bool(fulltext), base_url,
            local_avatar, from_article, current_mtimes, fmt, feed_url, include_cached)
 
@@ -593,7 +602,11 @@ def build_feed(account: str | None, limit: int, offset: int,
 
     active = _active_accounts(account)
     items = collect_items(account, include_cached=include_cached, active=active)
-    # limit <= 0 表示不限制（桌面版默认），返回 offset 之后的全部
+    policies = {fid: queue.policy(settings, sub) for fid, sub in subscription_index().items()}
+    items = [i for i in items if queue.visible(i)]
+    for item in items:
+        item["policy"] = policies.get(item["fakeid"], queue.policy(settings, {}))
+    # limit <= 0 表示不限制，返回 offset 之后的全部
     window = items[offset:] if limit <= 0 else items[offset:offset + limit]
 
     if account:
@@ -651,7 +664,7 @@ def rss_response(request, account: str | None = None) -> Response:
             limit = DEFAULT_LIMIT
     else:
         # 未显式指定时看配置：0 表示不限制，保持桌面版原有行为
-        configured = _cfg_int(settings, "rss_max_items", "RSS_MAX_ITEMS", 0)
+        configured = _cfg_int(settings, "rss_max_items", "RSS_MAX_ITEMS", 50)
         limit = max(1, min(configured, MAX_LIMIT)) if configured > 0 else 0
 
     try:
@@ -673,7 +686,9 @@ def rss_response(request, account: str | None = None) -> Response:
     xml, etag = build_feed(account, limit, offset, fulltext, base_url, fmt, feed_url)
 
     ttl = _cfg_int(settings, "rss_cache_ttl", "RSS_CACHE_TTL", DEFAULT_TTL)
-    mtime_ns = max(_file_mtimes()) or 0
+    mtime_ns = max(*_file_mtimes(), queue.generation)
+    if queue.stats()["waiting"]:
+        ttl = 0
     headers = {
         "ETag": etag,
         "Cache-Control": ("public, max-age=%d" % ttl) if ttl > 0 else "no-cache",

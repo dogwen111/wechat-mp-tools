@@ -245,9 +245,9 @@ def test_cached_cover_fulltext_and_stable_guid(feed_client, env, tmp_path):
                             cover_url="https://mmbiz.qpic.cn/body.jpg", digest="正文摘要")
     service().collect(ARTICLE, "公众号")
     full = feed_client.get(url, headers={"If-None-Match": cached.headers["ETag"]})
-    assert full.status_code == 304
+    assert full.status_code == 200
     full = feed_client.get(url)
-    assert "已下载正文" not in full.get_data(as_text=True)
+    assert "已下载正文" in full.get_data(as_text=True)
     assert "已下载正文" in feed_client.get(item.findtext("link")).get_data(as_text=True)
     entries = ET.fromstring(full.data).findall("channel/item")
     assert len(entries) == 1
@@ -258,7 +258,7 @@ def test_cached_cover_fulltext_and_stable_guid(feed_client, env, tmp_path):
     assert data["id"] == item.findtext("guid")
     assert data["image"] == item.find("enclosure").get("url") and data["summary"] == "列表摘要"
     assert data["title"] == "列表标题" and data["authors"][0]["name"] == "列表作者"
-    assert "阅读全文" in data["content_html"]
+    assert "阅读微信原文" in data["content_html"]
 
 
 def test_no_body_or_legacy_cover_fallback(feed_client):
@@ -633,3 +633,83 @@ def test_rss_root_visible_without_wechat_scripts(feed_client, monkeypatch, root_
         assert root.p["style"] == "display:none"
         assert len(root.select('img[src*="/rss/resource/"][style*="width:80%"]')) == 5
     fetch.assert_called_once_with(LINK)
+
+
+@pytest.fixture
+def auto_queue(feed_client, monkeypatch):
+    from backend import article_cache_queue as queue
+    for field, value in (("_jobs", {}), ("_items", {}), ("_revision", None), ("_worker", None)):
+        monkeypatch.setattr(queue, field, value)
+    config.save_json(config.APP_SETTINGS_FILE, {"rss_auto_cache_scope": "all"})
+    db.save_article_list_cache("fake", "", articles=[dict(ARTICLE, cover=COVER)])
+    queue.scan()
+    return queue
+
+
+def test_auto_publish_full_content_and_original_footer(auto_queue, feed_client, monkeypatch, image_server):
+    import xml.etree.ElementTree as ET
+    from backend import rss_proxy
+    from bs4 import BeautifulSoup
+    raw = PAGE.replace('<p>缓存正文', '<style>.track{overflow-x:auto;display:flex}</style><p class="track">缓存正文')
+    fetch = Mock(return_value=(raw, LINK, ""))
+    monkeypatch.setattr(rss_proxy, "fetch_page", fetch)
+    url = "/api/articles/rss"
+    before = feed_client.get(url)
+    assert not ET.fromstring(before.data).findall("channel/item") and not fetch.called
+    assert auto_queue.process(threading.Event())
+    assert auto_queue.stats()["done"] == 1
+    assert not config.DOWNLOAD_HISTORY_FILE.exists()
+    response = feed_client.get(url, headers={"If-None-Match": before.headers["ETag"]})
+    assert response.status_code == 200
+    item = ET.fromstring(response.data).find("channel/item")
+    assert item.findtext("link") == LINK
+    body = BeautifulSoup(item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded"), "html.parser")
+    assert "缓存正文" in body.text and not body.script
+    assert "overflow-x:auto" in body.p["style"]
+    assert [a["href"] for a in body.select("a")] == [LINK]
+    assert len(body.select("img")) == 2
+    data = feed_client.get(url+"?format=json").json["items"][0]
+    assert data["url"] == LINK and "缓存正文" in data["content_html"]
+    assert "缓存正文" not in feed_client.get(url+"?full=0").text
+    sub = rss_scheduler.rss_scheduler.get_subscription("fake")
+    config.save_json(rss_scheduler.RSS_SUBSCRIPTIONS_FILE,
+                     [dict(sub, article_link_mode="proxy", content_output="summary")])
+    changed = feed_client.get(url+"?format=json").json["items"][0]
+    assert "/rss/read/" in changed["url"] and changed["id"] == data["id"]
+    assert "缓存正文" not in changed["content_html"] and LINK in changed["content_html"]
+    fetch.assert_called_once()
+
+
+def test_queue_latest_failed_retry_timeout_and_unsubscribe(auto_queue, feed_client, monkeypatch):
+    from backend import rss_proxy
+    config.save_json(config.APP_SETTINGS_FILE, {"rss_auto_cache_scope": "latest", "rss_auto_cache_limit": 1})
+    db.save_article_list_cache("fake", "", articles=[ARTICLE, dict(ARTICLE, link=LINK+"2", update_time=200)])
+    auto_queue.scan()
+    assert list(auto_queue._jobs) == [LINK+"2"]
+    auto_queue._jobs[LINK+"2"]["since"] -= 181
+    assert len(feed_client.get("/api/articles/rss?format=json").json["items"]) == 2
+    monkeypatch.setattr(rss_proxy, "fetch_page", lambda url: ("", url, "失败"))
+    for _ in range(3):
+        auto_queue.process(threading.Event())
+    assert auto_queue.stats()["failed"] == 1
+    assert feed_client.post("/api/articles/content-cache/jobs",json={"action":"retry"}).json["waiting"] == 1
+    rss_scheduler.rss_scheduler.unsubscribe("fake")
+    auto_queue.scan()
+    assert not auto_queue._jobs
+
+
+def test_new_scope_no_formal_download_and_manual_backfill(auto_queue, feed_client, monkeypatch, env):
+    from backend import rss_proxy
+    config.save_json(config.APP_SETTINGS_FILE, {})
+    config.save_json(rss_scheduler.RSS_SUBSCRIPTIONS_FILE, [
+        dict(fakeid="fake", nickname="公众号", enabled=True, enabled_at=150)
+    ])
+    rows = [dict(ARTICLE, link=LINK+"2", update_time=200), ARTICLE]
+    articles._fetch_articles_page.return_value = (rows, 2, False)
+    scheduler = rss_scheduler.RssScheduler()
+    scheduler._fetch_for_account(scheduler.get_subscription("fake"))
+    assert not env.called
+    auto_queue.scan()
+    assert list(auto_queue._jobs) == [LINK+"2"]
+    assert feed_client.post("/api/articles/content-cache/jobs", json={"action":"all","fakeid":"fake"}).json["waiting"] == 2
+    assert not config.load_json(config.DOWNLOAD_HISTORY_FILE, [])
