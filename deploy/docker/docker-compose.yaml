@@ -33,7 +33,7 @@ services:
       # 迁移旧数据时，若设置里记的是别的机器路径，会自动回落到这里
       DOWNLOAD_DIR: ${DOWNLOAD_DIR:-}
       # RSS：不设则读 data/app_settings.json，再退回代码默认值
-      RSS_MAX_ITEMS: ${RSS_MAX_ITEMS:-0}
+      RSS_MAX_ITEMS: ${RSS_MAX_ITEMS:-}
       RSS_CACHE_TTL: ${RSS_CACHE_TTL:-300}
       RSS_TOKEN: ${RSS_TOKEN:-}
       RSS_BASE_URL: ${RSS_BASE_URL:-}
